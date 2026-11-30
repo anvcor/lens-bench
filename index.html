@@ -238,6 +238,40 @@ table.lde td.zoo{box-shadow:inset 2px 0 0 var(--accent)}
 .ab-foot span{display:block}
 .ab-linklist .ab-empty{display:block;padding:0;border:0;background:none;color:var(--ink-3);font-size:13px}
 @media(max-width:560px){.ab-num{font-size:56px}.ab-row{grid-template-columns:96px 1fr 30px}}
+/* 工具箱：卡片和「关于 · 友情链接」同一组变量；名字所在的链接铺满整张卡（点哪都打开工具），「源码」浮在上面单独可点 */
+.tools .tb-tools{padding-top:22px}
+.tb-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.tb-list li{position:relative;display:flex;flex-direction:column;gap:6px;padding:16px 18px 14px;border-radius:8px;
+  background:var(--accent-soft);border:1px solid var(--accent);border-left-width:4px;transition:transform .12s}
+.tb-list li:hover{transform:translateY(-1px)}
+.tb-tag{align-self:flex-start;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11px;letter-spacing:.02em;
+  color:var(--ink-2);border:1px solid var(--line);background:var(--panel);border-radius:4px;padding:1px 7px}
+.tb-name{color:var(--accent);text-decoration:none;font-weight:700;font-size:18px;letter-spacing:.01em}
+.tb-name::after{content:"";position:absolute;inset:0;border-radius:8px}   /* 整张卡片都可点 */
+.tb-name:focus-visible{outline:none}
+.tb-name:focus-visible::after{outline:2px solid var(--accent);outline-offset:2px}
+.tb-list li:hover .tb-name{text-decoration:underline}
+.tb-desc{color:var(--ink-2);font-size:13px;line-height:1.65;flex:1 1 auto}
+.tb-src{position:relative;z-index:1;align-self:flex-start;margin-top:2px;font-size:12px;color:var(--ink-2);text-decoration:none;
+  border-bottom:1px solid var(--line-2)}
+.tb-src:hover{color:var(--accent);border-color:var(--accent)}
+.tb-src::before{content:"↗ "}
+.tools .tb-foot{padding-top:20px;font-size:12px;line-height:1.8;color:var(--ink-3)}
+.tb-foot a{color:var(--ink-2);text-decoration:none;border-bottom:1px solid var(--line-2)}
+.tb-foot a:hover{color:var(--accent);border-color:var(--accent)}
+/* 投喂：两张同一套卡片（和工具卡片一样：强调色浅底 + 强调色边 + 左色条），并排、拉成一样高；说明贴底对齐 */
+.tools .tb-tip{padding-top:22px}
+.tools .tb-tip h3{font-size:16px;margin-bottom:14px}
+.tb-tipbox{display:flex;align-items:stretch;gap:16px}
+.tb-card{margin:0;flex:none;width:236px;box-sizing:border-box;padding:12px 14px 12px 12px;border-radius:8px;
+  background:var(--accent-soft);border:1px solid var(--accent);border-left-width:4px;display:flex;flex-direction:column;gap:9px}
+.tb-cardhead{display:flex;align-items:center;gap:8px}
+.tb-cardhead b{color:var(--accent);font-size:16px;font-weight:700;letter-spacing:.01em}
+.tb-card img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;border-radius:6px}
+.tb-qr img{background:#fff}                    /* 码永远白底深色 */
+.tb-card figcaption{margin-top:auto;color:var(--ink-2);font-size:12px;line-height:1.6}
+@media(max-width:560px){.tb-tipbox{gap:10px}.tb-card{width:calc(50% - 5px);padding:9px 10px 9px 9px}.tb-cardhead{gap:6px}
+  .tb-cardhead b{font-size:14px}.tb-card figcaption{font-size:11px}}
 @media(max-width:560px){.sheetbody{padding:12px 12px 48px}.sheetbar{padding:9px 12px;gap:8px}.sheetbar h2{font-size:13px}.sheetnote{display:none}}
 .hdrsel{display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ink-3);margin-right:8px;white-space:nowrap}
 .hdrsel select{height:22px;padding:1px 4px;font-size:11px;font-family:"IBM Plex Mono",ui-monospace,monospace}
@@ -445,6 +479,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
   .top .sub{display:none}
   .top .brand{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
   .top .iconbtn{flex:none}
+  .top .tbtxt{display:none}                  /* 多了「工具箱」，手机上主题按钮只留 ◐ */
   .work,.leftcol,.viewcol,.cmpbody{gap:8px}
   .sysbar,.card{border-left:0;border-right:0;border-radius:0;box-shadow:none}
   .sysbar{padding:8px 10px}
@@ -495,8 +530,9 @@ table.data tbody tr:hover{background:var(--panel-2)}
     <span class="sub">LDM 表格直接编辑 · Layout 与 MTF 实时重算 · 全部计算在本机浏览器完成</span>
     <span class="spacer"></span>
     <button class="iconbtn cta" id="cmpBtn" type="button">对比镜头</button>
+    <button class="iconbtn" id="toolBtn" type="button">工具箱</button>
     <button class="iconbtn" id="aboutBtn" type="button">关于</button>
-    <button class="iconbtn" id="themeBtn" type="button" aria-label="切换亮暗主题">◐ 主题</button>
+    <button class="iconbtn" id="themeBtn" type="button" aria-label="切换亮暗主题" title="切换亮暗主题">◐<span class="tbtxt"> 主题</span></button>
   </div>
 
   <!-- ============ 系统数据条 ============ -->
@@ -853,6 +889,72 @@ table.data tbody tr:hover{background:var(--panel-2)}
           鼠标移到点上看物距、工作 F 和平均值；点一下在下面列出这一状态的逐视场 T / S。</p>
         </div>
       </section>
+    </div>
+  </div>
+
+  <!-- ============ 工具箱（二级页）：作者的其它小工具，都是 GitHub Pages 上的静态页（11-30，作者要求） ============
+       加一个工具：复制一个 <li>，改标签、名字、链接、介绍；「源码」指向仓库。卡片整张可点，点开是新标签页 -->
+  <div class="sheet" id="toolSheet" hidden>
+    <div class="sheetbar">
+      <button class="iconbtn" id="toolBack" type="button">← 返回</button>
+      <h2>工具箱</h2><span class="grow"></span>
+      <span class="sheetnote">作者的其它小工具 · 都是静态网页，在本机浏览器运行</span>
+    </div>
+    <div class="sheetbody tools">
+<section class="tb-tools">
+  <ul class="tb-list">
+    <li>
+      <span class="tb-tag">Zemax ⇄ CODE V</span>
+      <a class="tb-name" href="https://anvcor.github.io/cv2zmx/" target="_blank" rel="noopener">CV2ZMX 镜头转换</a>
+      <span class="tb-desc">.zmx 和 .seq 互相转换：把镜头文件拖进来，自动下载另一种格式，转换在浏览器本地完成。</span>
+      <a class="tb-src" href="https://github.com/anvcor/cv2zmx" target="_blank" rel="noopener">源码</a>
+    </li>
+    <li>
+      <span class="tb-tag">CODE V</span>
+      <a class="tb-name" href="https://anvcor.github.io/codev-macro-kit/" target="_blank" rel="noopener">CODE V 优化宏项目生成器</a>
+      <span class="tb-desc">一键生成规范的镜头设计项目文件夹：优化宏、公差宏、函数库和 project.json。</span>
+      <a class="tb-src" href="https://github.com/anvcor/codev-macro-kit" target="_blank" rel="noopener">源码</a>
+    </li>
+    <li>
+      <span class="tb-tag">SYNOPSYS</span>
+      <a class="tb-name" href="https://anvcor.github.io/dsearch-builder/" target="_blank" rel="noopener">DSEARCH 宏生成器</a>
+      <span class="tb-desc">填镜头规格、搜索目标、渐晕和非球面布局，实时生成 SYNOPSYS DSEARCH 与精修宏（.MAC），也能导入现有宏回填。</span>
+      <a class="tb-src" href="https://github.com/anvcor/dsearch-builder" target="_blank" rel="noopener">源码</a>
+    </li>
+    <li>
+      <span class="tb-tag">玻璃 · CODE V</span>
+      <a class="tb-name" href="https://anvcor.github.io/GlassMapTool/" target="_blank" rel="noopener">Optical Glass Map Tool</a>
+      <span class="tb-desc">在 nd–νd 玻璃图上选角点玻璃，生成 CODE V 的 GLA 玻璃边界命令。</span>
+      <a class="tb-src" href="https://github.com/anvcor/GlassMapTool" target="_blank" rel="noopener">源码</a>
+    </li>
+  </ul>
+</section>
+<section class="tb-foot">
+  更多（Claude 技能、MCP、脚本）在 <a href="https://github.com/anvcor" target="_blank" rel="noopener">GitHub · anvcor</a>
+</section>
+<!-- 打赏：支付宝收款码按网站风格重画（11-30）。src/img/alipay-qr.png：从作者给的支付宝原图逐格采出 41×41 码元
+     （版本 6、纠错 H、掩模 6，和支付宝生成的同一个码），换成本站墨色码元 + 强调色定位角 + 中间作者头像，白底 5 格静区；
+     OpenCV 解码是同一个 qr.alipay.com 链接，缩放 / 模糊 / 旋转 / 透视 / JPEG 压测 39/45，原图 40/45。收款人名字不出现。
+     卡片外框跟主题走，码本身永远是白底深色（反色码有的扫码器不认）；用 <img> 不用内联 SVG：手机上要能长按保存、从相册识别。
+     图片 loading="lazy"：工具箱不打开就不下载 -->
+<section class="tb-tip">
+  <h3>投喂</h3>
+  <div class="tb-tipbox">
+    <!-- 两张同一套卡片（标签 + 图 + 两行说明），并排、拉成一样高（作者要求，11-30）。
+         塔菲「哭着捧碗讨饭」：B 站「【永雏塔菲】回顾表情包万恶之源之讨口子小菲」热评里的表情，320×320，55 帧，2.3 s 循环，1.38 MB；
+         单文件版也内嵌（作者本地打开单文件版要看到，base64 后单文件版 +1.9 MB） -->
+    <figure class="tb-card tb-gif">
+      <div class="tb-cardhead"><span class="tb-tag">永雏塔菲</span><b>行行好</b></div>
+      <img src="img/taffy.gif" alt="塔菲捧着碗讨饭" width="320" height="320" loading="lazy" decoding="async">
+      <figcaption>讨口子小菲<br>表情来自 B 站评论区</figcaption>
+    </figure>
+    <figure class="tb-card tb-qr">
+      <div class="tb-cardhead"><span class="tb-tag">支付宝</span><b>扫码投喂</b></div>
+      <img src="img/alipay-qr.png" alt="支付宝收款码" width="714" height="714" loading="lazy" decoding="async">
+      <figcaption>打开支付宝「扫一扫」<br>手机长按保存，从相册识别</figcaption>
+    </figure>
+  </div>
+</section>
     </div>
   </div>
 

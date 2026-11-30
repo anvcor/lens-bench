@@ -3520,9 +3520,19 @@
   }
   $('aboutBtn').addEventListener('click', function () { aboutOpen(true); });
   $('aboutBack').addEventListener('click', function () { aboutOpen(false); });
+  /* ---- 工具箱：二级页，只放到作者其它工具（GitHub Pages）的链接，内容写在 body.html ---- */
+  function toolOpen(on) {
+    var sh = $('toolSheet');
+    sh.hidden = !on;
+    document.body.style.overflow = on ? 'hidden' : '';
+    if (on) sh.scrollTop = 0;
+  }
+  $('toolBtn').addEventListener('click', function () { toolOpen(true); });
+  $('toolBack').addEventListener('click', function () { toolOpen(false); });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     if (!$('aboutSheet').hidden) { e.preventDefault(); aboutOpen(false); }
+    else if (!$('toolSheet').hidden) { e.preventDefault(); toolOpen(false); }
     else if (!$('cmpSheet').hidden) { e.preventDefault(); cmpOpen(false); }
   });
 
