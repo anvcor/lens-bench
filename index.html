@@ -266,6 +266,7 @@ table.lde td.zoo{box-shadow:inset 2px 0 0 var(--accent)}
 .tb-card{margin:0;flex:none;width:236px;box-sizing:border-box;padding:12px 14px 12px 12px;border-radius:8px;
   background:var(--accent-soft);border:1px solid var(--accent);border-left-width:4px;display:flex;flex-direction:column;gap:9px}
 .tb-cardhead{display:flex;align-items:center;gap:8px}
+.tb-cardhead .tb-tag{align-self:center}         /* .tb-tag 在工具卡片里是 flex-start，卡片头这里要和标题居中对齐 */
 .tb-cardhead b{color:var(--accent);font-size:16px;font-weight:700;letter-spacing:.01em}
 .tb-card img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;border-radius:6px}
 .tb-qr img{background:#fff}                    /* 码永远白底深色 */
@@ -945,7 +946,8 @@ table.data tbody tr:hover{background:var(--panel-2)}
          单文件版也内嵌（作者本地打开单文件版要看到，base64 后单文件版 +1.9 MB） -->
     <figure class="tb-card tb-gif">
       <div class="tb-cardhead"><span class="tb-tag">永雏塔菲</span><b>行行好</b></div>
-      <img src="img/taffy.gif" alt="塔菲捧着碗讨饭" width="320" height="320" loading="lazy" decoding="async">
+      <!-- 系统开了「减弱动态效果」时换静帧（同全站 prefers-reduced-motion 的约定），静帧是 gif 第 3 帧 -->
+      <picture><source srcset="img/taffy-still.jpg" media="(prefers-reduced-motion: reduce)"><img src="img/taffy.gif" alt="塔菲捧着碗讨饭" width="320" height="320" loading="lazy" decoding="async"></picture>
       <figcaption>讨口子小菲<br>表情来自 B 站评论区</figcaption>
     </figure>
     <figure class="tb-card tb-qr">

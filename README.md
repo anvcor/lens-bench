@@ -409,5 +409,6 @@ Copyright (C) 2026 anvcor
 
 - **玻璃库**（`src/glassdb.txt` / `js/glassdb.js`）：整理自各玻璃厂商公开的 Zemax 目录（AGF），数据版权归各厂商。
 - **字体**（`fonts/`）：Archivo、IBM Plex Mono，均为 SIL Open Font License 1.1，见 [`fonts/OFL.txt`](fonts/OFL.txt)。
+- **表情图**（`img/taffy.gif`、`img/taffy-still.jpg`，单文件版 `standalone.html` 内嵌）：永雏塔菲「讨口子小菲」表情，来自 B 站评论区，版权归原作者，不在 GPL 范围。
 
 专利仿真镜头的原始处方来自公开专利文献（专利号和实施例号写在每颗镜头的说明里）；GPL 覆盖的是本项目对它们的整理、核对与转换结果。
