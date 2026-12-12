@@ -591,6 +591,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
         <div class="ldmrow">
           <label class="cfgsel"><span>品牌</span><select id="brand" aria-label="镜头品牌"></select></label>
           <select id="ex" aria-label="载入镜头" title="↑ / ↓ 方向键逐颗翻看（光标不在输入框里时），翻到品牌头尾自动进入上一个 / 下一个品牌"></select>
+          <button class="btn" id="luckyBtn" type="button" title="随机抽一颗：全库里随便抽一颗镜头（不会抽到当前这颗）。直接打开网站时第一颗也是随机抽的" aria-label="随机抽一颗镜头">抽一颗</button>
           <label class="cfgsel" id="cfgWrap" style="display:none"><span>结构</span><select id="cfg" aria-label="多重结构 / 变焦位置"></select></label>
           <span class="zoomgrp" id="zoomWrap" hidden><label class="cfgsel"><span>焦距 <i>mm</i></span><input id="zoomF" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="目标焦距（mm）"></label><button class="btn" id="zoomBtn" type="button">变焦</button></span>
           <button class="btn" id="impBtn" type="button" title="导入镜头文件（CODE V .seq / Zemax .zmx）；也可以选 ZoomCam 导出的「凸轮数据.json」，挂到当前镜头上">导入 .seq / .zmx</button>
@@ -625,6 +626,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
       <div class="spec mfolded" id="lensSpec" hidden></div>
       <div id="msgs"></div>
       <div class="helpwrap" id="ldmHelp" hidden>
+        <p class="note"><b>随机抽一颗</b>：直接打开网站（地址里不带镜头状态）时，第一颗镜头是从全库里随机抽的，每次都不一样；镜头下拉旁边的<b>抽一颗</b>随时再抽，每颗镜头机会均等、不会抽到当前这颗。带着状态的链接（刷新页面、别人分享的地址）照旧打开原来那颗。</p>
         <p class="note"><b>逐颗翻看</b>：光标不在输入框里时，键盘 <b>↓ / ↑</b> 切到下一颗 / 上一颗镜头，翻到一个品牌的头尾会接着进入下一个 / 上一个品牌，像看幻灯片一样一路看下去；按住不放时下拉跟着走，松手才载入那一颗。</p>
         <p class="note"><b>编辑</b>：直接改单元格；点「表面编号」格可把该面设为光阑。手机上面数据表格、镜头信息卡、波长设置都默认收起（选完镜头往下一屏左右就是 Layout 和 MTF），点各自的「展开…」再看 / 改。</p>
         <p class="note"><b>镜头信息卡</b>（表格下面那块）：上半是<b>标称</b>——专利号（点开是 Google Patents 检索）、型号代码、卡口 / 画幅 / 类型、标称焦距与光圈、发售年份，来自《镜头仿真进度表》，由 <code>tools/specs_import.py</code> 写进 <code>lenses/meta.json</code>；表里没有的镜头（唯卓仕、七工匠等）只有下半。下半是<b>本页按当前状态算出来的</b>：焦距、F/#、总长、后截距、入瞳、最大像高、片数，以及大致性能——轴上 / 边缘 RMS、前两个频率的中心 / 边缘 MTF、边缘通光率、最大畸变。改表格、切结构、改物距都会跟着刷新；标称值不变，两边对不上就是数据本身和产品的差别。信息卡下面那个琥珀色提示框<b>只在有需要处理的事时出现</b>（导入文件的解析警告、找不到的玻璃、最佳对焦 / 一键渐晕的结果、渐晕表与瞄准设置不一致、衍射采样不足等）；每颗镜头的数据来源与录入说明放在表头「专利 / 逆向」徽标的悬停提示里。</p>

@@ -591,6 +591,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
         <div class="ldmrow">
           <label class="cfgsel"><span>品牌</span><select id="brand" aria-label="镜头品牌"></select></label>
           <select id="ex" aria-label="载入镜头" title="↑ / ↓ 方向键逐颗翻看（光标不在输入框里时），翻到品牌头尾自动进入上一个 / 下一个品牌"></select>
+          <button class="btn" id="luckyBtn" type="button" title="随机抽一颗：全库里随便抽一颗镜头（不会抽到当前这颗）。直接打开网站时第一颗也是随机抽的" aria-label="随机抽一颗镜头">抽一颗</button>
           <label class="cfgsel" id="cfgWrap" style="display:none"><span>结构</span><select id="cfg" aria-label="多重结构 / 变焦位置"></select></label>
           <span class="zoomgrp" id="zoomWrap" hidden><label class="cfgsel"><span>焦距 <i>mm</i></span><input id="zoomF" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="目标焦距（mm）"></label><button class="btn" id="zoomBtn" type="button">变焦</button></span>
           <button class="btn" id="impBtn" type="button" title="导入镜头文件（CODE V .seq / Zemax .zmx）；也可以选 ZoomCam 导出的「凸轮数据.json」，挂到当前镜头上">导入 .seq / .zmx</button>
@@ -625,6 +626,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
       <div class="spec mfolded" id="lensSpec" hidden></div>
       <div id="msgs"></div>
       <div class="helpwrap" id="ldmHelp" hidden>
+        <p class="note"><b>随机抽一颗</b>：直接打开网站（地址里不带镜头状态）时，第一颗镜头是从全库里随机抽的，每次都不一样；镜头下拉旁边的<b>抽一颗</b>随时再抽，每颗镜头机会均等、不会抽到当前这颗。带着状态的链接（刷新页面、别人分享的地址）照旧打开原来那颗。</p>
         <p class="note"><b>逐颗翻看</b>：光标不在输入框里时，键盘 <b>↓ / ↑</b> 切到下一颗 / 上一颗镜头，翻到一个品牌的头尾会接着进入下一个 / 上一个品牌，像看幻灯片一样一路看下去；按住不放时下拉跟着走，松手才载入那一颗。</p>
         <p class="note"><b>编辑</b>：直接改单元格；点「表面编号」格可把该面设为光阑。手机上面数据表格、镜头信息卡、波长设置都默认收起（选完镜头往下一屏左右就是 Layout 和 MTF），点各自的「展开…」再看 / 改。</p>
         <p class="note"><b>镜头信息卡</b>（表格下面那块）：上半是<b>标称</b>——专利号（点开是 Google Patents 检索）、型号代码、卡口 / 画幅 / 类型、标称焦距与光圈、发售年份，来自《镜头仿真进度表》，由 <code>tools/specs_import.py</code> 写进 <code>lenses/meta.json</code>；表里没有的镜头（唯卓仕、七工匠等）只有下半。下半是<b>本页按当前状态算出来的</b>：焦距、F/#、总长、后截距、入瞳、最大像高、片数，以及大致性能——轴上 / 边缘 RMS、前两个频率的中心 / 边缘 MTF、边缘通光率、最大畸变。改表格、切结构、改物距都会跟着刷新；标称值不变，两边对不上就是数据本身和产品的差别。信息卡下面那个琥珀色提示框<b>只在有需要处理的事时出现</b>（导入文件的解析警告、找不到的玻璃、最佳对焦 / 一键渐晕的结果、渐晕表与瞄准设置不一致、衍射采样不足等）；每颗镜头的数据来源与录入说明放在表头「专利 / 逆向」徽标的悬停提示里。</p>
@@ -10342,6 +10344,16 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     LAYZ.zoom = 1;
     if (last) renderLayout();
   });
+  /* 变焦三态各态的渐晕表缓存（autoVigTable 一次约 30 ms，三态 × 每次重画太贵）。键 = 处方文本 + 这一态的间隔 + 会影响渐晕的设置 */
+  var ZVIG = { key: {}, n: 0 };
+  function zoomVig(sys, o, st0, gm) {
+    var k = [last.st.tx, JSON.stringify(gm), o.apertureMode, o.fno, o.epd, o.stopIdx, o.rayAiming ? 1 : 0, o.primary,
+             JSON.stringify(o.lambdas), st0.fmode, st0.fov, JSON.stringify(state.sdAp || 0)].join('|');
+    if (k in ZVIG.key) return ZVIG.key[k];
+    if (ZVIG.n >= 24) { ZVIG.key = {}; ZVIG.n = 0; }       // 换镜头 / 改处方后旧的没用了，攒够一批清掉
+    ZVIG.n++;
+    return (ZVIG.key[k] = autoVigTable(sys, o, st0));
+  }
   function drawZoomLayout(ZV) {
     var svg = $('layout'), sur0 = last.surfaces, N = sur0.length, si = last.opt.stopIdx;
     /* 保护玻璃 / 滤镜：从像面往前连续的平板（两面都是平面的镜片）不算变焦群——不编组号、不画括号和轨迹、
@@ -10362,33 +10374,52 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     var cZoom = css('--accent'), cFocus = css('--v2'), lam = last.opt.lambdas[last.opt.primary].nm / 1000;
     var fmodeH = $('fmode').value === 'height', fov = +$('fov').value || 0;
     var names = ['Wide', 'Mid', 'Tele'], fs = [ZV.fW, ZV.fM, ZV.fT];
-    var rays = LAYRAYS, st0 = rays ? readState() : null, fieldCols = fieldRamp(3), vigOK = 0;
-    var build = function (gm, sdDraw) {
+    var rays = LAYRAYS, st0 = readState(), fieldCols = fieldRamp(3), vigOK = 0;
+    /* 各态的 F/#。变光圈变焦每个焦段的 F/# 不一样，三态不能都用当前结构的那一个：
+       FE 28-70 F3.5-5.6 停在广角端（F3.59）看三态，长焦端也按 F3.59 追，光束比实物粗一倍多，
+       只能靠镜片通光把它切回来——画出来就是光线不贴光阑。每态取文件在该焦距的 F/#（zoomFileFno），
+       再乘上「当前 F/# ÷ 文件在当前焦距的 F/#」（表里手动收了光圈的话三态一起收）。恒定光圈 / 孔径不是按 F/# 定的不动 */
+    var apF = last.opt.apertureMode === 'fno' || last.opt.apertureMode === 'fnoinf';
+    var fnoAt = apF ? zoomFileFno(last) : null, fNow = fnoAt ? zoomFocalNow(last) : null;
+    var kF = (fnoAt && fNow && last.opt.fno > 0) ? last.opt.fno / fnoAt(fNow) : 1;
+    var build = function (gm, sdDraw, f) {
       var sur = withT(sur0, gm);
-      var o = Object.assign({}, last.opt, { objDist: Infinity, defocus: 0, nRayViz: rays ? (+$('nviz').value || 3) : 3, colorBy: 'field', sdDraw: sdDraw || last.opt.sdDraw });
+      var o = Object.assign({}, last.opt, { objDist: Infinity, defocus: 0, nRayViz: +$('nviz').value || 3, colorBy: 'field', sdDraw: sdDraw || last.opt.sdDraw });
+      if (fnoAt && f > 0) o.fno = fnoAt(f) * kF;
       var sys = OPT.buildSystem(sur, o); sys.vig = null;
       var angAt = function (q) { var t = fmodeH ? OPT.angleForHeight(sys, fov * q, lam) : fov * q; return isFinite(t) ? t : 0; };
-      if (rays) {
-        /* 三视场光路：每一态的渐晕按该焦段的真实通光现算（和「一键渐晕」同一套 SET VIGNETTING），
-           算不出（镜片没写通光）就按通光实时追迹 */
-        var AV = autoVigTable(sys, o, st0);
-        if (AV && !AV.v.dark) {
-          sys.vig = { th: AV.fr.map(function (q) { return angAt(q); }), vuy: AV.v.vuy, vly: AV.v.vly, vux: AV.v.vux, vlx: AV.v.vlx, auto: 1 };
-          vigOK++;
-        }
-        o.fieldsViz = [0, angAt(0.5), angAt(1)];
-      } else o.fieldsViz = [0, angAt(1)];
+      /* 三视场光线：每一态的渐晕按该焦段的真实通光现算（和「一键渐晕」同一套 SET VIGNETTING），算不出（镜片没写通光）就按通光实时追迹。
+         不画光路时也照样算、照样追这三个视场——镜片的画图半径是拿这组光线的包络定的：原来不画光路就不算渐晕、只按面上写死的 CIR 实时追，
+         文件里另存的通光（Zemax 固定 DIAM / FLAP）不挡光，最大视场边上那条光线飞得老高，把像面前的保护玻璃撑大
+         （FE 28-70 F2 GM 撑到像高的 1.44 倍、Z 24-70/2.8 S 1.26 倍；开了光路是 1.05 / 0.99）。现在两种显示下外形完全一样，只差画不画线。
+         渐晕表按「处方 + 这一态的间隔 + 孔径 + 视场」缓存：一态算一次（约 30 ms），重画、开关光路都不再算 */
+      var AV = zoomVig(sys, o, st0, gm);
+      if (AV && !AV.v.dark) {
+        sys.vig = { th: AV.fr.map(function (q) { return angAt(q); }), vuy: AV.v.vuy, vly: AV.v.vly, vux: AV.v.vux, vlx: AV.v.vlx, auto: 1 };
+        if (sdDraw) vigOK++;
+      }
+      o.fieldsViz = [0, angAt(0.5), angAt(1)];
       return { sur: sur, sys: sys, lay: OPT.layoutGeometry(sys, o) };
     };
     var S = fs.map(function (f) { return { f: f, gm: ZV.gOf(f) }; });
-    S.forEach(function (s) { s.B = build(s.gm); });
+    S.forEach(function (s) { s.B = build(s.gm, null, s.f); });
     var common = []; for (var k = 0; k < N; k++) common.push(Math.max.apply(null, S.map(function (s) { return s.B.lay.drawSd[k] || 0; })) || null);
-    S.forEach(function (s) { s.B = build(s.gm, common); s.track = s.B.sys.zImg; s.efl = Math.abs(s.B.sys.efl); });
+    S.forEach(function (s) { s.B = build(s.gm, common, s.f); s.track = s.B.sys.zImg; s.efl = Math.abs(s.B.sys.efl); });
     // 位置 = 到像面的距离
     var posOf = function (gm, r) { var d = 0; for (var q = r; q < N; q++) d += (gm[q] != null ? gm[q] : sur0[q].T); return d; };
+    /* 像面刻线的半高 = 真实像高：视场按像高定义时就是填的最大像高；按视场角定义时取这一态光线在像面的最高落点（随焦段变）。
+       原来写的是 min(格高 × 0.8, 像高)：镜片比像面小的镜头（FE 28-70 F3.5-5.6，最大镜片半径 24 mm）像面线被压短到 19.5 mm，
+       旁边按光线画的保护玻璃（22.9 mm）就显得长出一截。现在格高把像高也算进去，像面线不再压短 */
+    S.forEach(function (s) {
+      var hi = 0;
+      s.B.lay.bundles.forEach(function (b) { b.rays.forEach(function (r) {
+        var e = r[r.length - 1]; if (e && Math.abs(e[0] - s.B.sys.zImg) < 1e-6) hi = Math.max(hi, Math.abs(e[1]));
+      }); });
+      s.ih = fmodeH && fov > 0 ? fov : hi;
+    });
     var maxL = 0, maxY = 0;
     S.forEach(function (s) {
-      maxL = Math.max(maxL, s.track);
+      maxL = Math.max(maxL, s.track); maxY = Math.max(maxY, s.ih || 0);
       s.B.lay.elements.forEach(function (e) { e.front.concat(e.back).forEach(function (p) { maxY = Math.max(maxY, Math.abs(p[1])); }); });
       if (rays) s.B.lay.bundles.forEach(function (b) { b.rays.forEach(function (r) { r.forEach(function (p) {
         maxY = Math.max(maxY, Math.abs(p[1])); maxL = Math.max(maxL, s.track - p[0]); }); }); });
@@ -10501,12 +10532,16 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
         b.rays.forEach(function (r) { g.push('<path d="M' + r.map(P).join(' L') + '"/>'); });
         g.push('</g>');
       });
-      var zs = s.B.sys.zVertex[si], hs = (L.drawSd && L.drawSd[si]) || s.B.sys.sdStop || 1;
+      /* 光阑刻线贴着本态的光束（和单态 Layout 同一条规则）：面上写了硬光阑用它；否则用本态 F/# 解出来的光阑半径，
+         和本态光线在光阑面的包络取大。原来用三态共用的画图半径（三态包络的最大值再放大 6%），刻线离光线一截，
+         恒定光圈的变焦（12-24 GM：8.1 → 11.8 mm）广角端差得更多 */
+      var zs = s.B.sys.zVertex[si], sy = s.B.sys;
+      var hs = sy.surfaces[si].sd || (sy.sdStop > 0 && Math.max(sy.sdStop, (L.maxR && L.maxR[si]) || 0)) || (L.drawSd && L.drawSd[si]) || 1;
       if (zs !== undefined) {
         g.push('<line x1="' + X(zI - zs).toFixed(3) + '" y1="' + Y(hs).toFixed(3) + '" x2="' + X(zI - zs).toFixed(3) + '" y2="' + Y(hs * 1.35 + 0.5).toFixed(3) + '" stroke="' + inkC + '"' + sw(2) + '/>');
         g.push('<line x1="' + X(zI - zs).toFixed(3) + '" y1="' + Y(-hs).toFixed(3) + '" x2="' + X(zI - zs).toFixed(3) + '" y2="' + Y(-hs * 1.35 - 0.5).toFixed(3) + '" stroke="' + inkC + '"' + sw(2) + '/>');
       }
-      var ih = Math.min(maxY * 0.8, fmodeH ? fov : maxY * 0.5);
+      var ih = s.ih > 1e-6 ? s.ih : maxY * 0.5;
       g.push('<line x1="' + xImg.toFixed(3) + '" y1="' + Y(ih).toFixed(3) + '" x2="' + xImg.toFixed(3) + '" y2="' + Y(-ih).toFixed(3) + '" stroke="' + inkC + '"' + sw(2) + '/>');
       if (narrow) {                                         // 手机：一行写在这排上方的空档里，第一排写在最顶上；描一圈底色，压到轨迹线上也看得清
         var ly = i === 0 ? 16 : ay - maxY * scale - 7, halo = ' stroke="' + css('--panel') + '" stroke-width="3" paint-order="stroke"';
@@ -11382,8 +11417,9 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     if (!WLSETS[k]) return;
     state.wl = wlSet(k); state.pri = WLPRI[k]; renderWL(); schedule(0);
   });
-  $('ex').addEventListener('change', function () { loadLens(this.value); histBase(); schedule(0); });
+  $('ex').addEventListener('change', function () { luckyCancel(); loadLens(this.value); histBase(); schedule(0); });
   $('brand').addEventListener('change', function () {
+    luckyCancel();
     renderLensList(this.value);
     if ($('ex').options.length) { $('ex').selectedIndex = 0; loadLens($('ex').value); histBase(); schedule(0); }
   });
@@ -11402,6 +11438,35 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
       b.firstElementChild.textContent = (open ? '收起' : '展开') + b.dataset.label;
     });
   });
+  /* 随机抽一颗（12-12，作者的主意：每次打开总是索尼最顶上那颗，不如抽卡）。全库每颗机会均等，内置对照（kind = builtin）不抽，
+     不抽到 not 指定的那颗（当前这颗）。直接打开网站（地址里没有状态）时第一颗就是抽的；镜头下拉旁的「抽一颗」随时再抽 */
+  function randomLensId(not) {
+    var pool = LENSDB.index.filter(function (e) { return e.kind !== 'builtin' && e.id !== not; });
+    if (!pool.length) pool = LENSDB.index.filter(function (e) { return e.id !== not; });
+    return pool.length ? pool[Math.floor(Math.random() * pool.length)].id : null;
+  }
+  /* 抽卡：下拉先快速闪过几颗再停在抽中的那颗（约 0.4 s，只换下拉显示、不载入），停下才载入——和方向键连翻同一个思路。
+     系统开了「减弱动态效果」就不闪，直接落在抽中的那颗 */
+  var LUCKY = { t: null };
+  function luckyCancel() { clearTimeout(LUCKY.t); $('luckyBtn').disabled = false; }   // 闪的过程中手动选了别的：停下，听手动的
+  function luckyDraw() {
+    var id = randomLensId(state.libId);
+    if (!id) return;
+    clearTimeout(LUCKY.t); clearTimeout(FLIP.t);
+    var calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var seq = [];
+    if (!calm) for (var q = 0; q < 6; q++) seq.push(randomLensId(id));
+    seq.push(id);
+    var btn = $('luckyBtn'), k = 0;
+    btn.disabled = true;
+    (function step() {
+      syncLensSelects(seq[k]);
+      if (++k < seq.length) { LUCKY.t = setTimeout(step, 45 + 12 * k); return; }
+      btn.disabled = false;
+      loadLens(id); histBase(); schedule(0);
+    })();
+  }
+  $('luckyBtn').addEventListener('click', luckyDraw);
   var FLIP = { t: null };
   function flipLens(dir) {
     var ex = $('ex'), br = $('brand'), n = ex.options.length;
@@ -11413,6 +11478,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
       i = dir > 0 ? 0 : ex.options.length - 1;
     }
     ex.selectedIndex = i;
+    luckyCancel();
     clearTimeout(FLIP.t);
     FLIP.t = setTimeout(function () { loadLens(ex.value); histBase(); schedule(0); }, 150);
   }
@@ -11868,6 +11934,34 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     }
     return e1 < e2 ? x1 : x2;
   }
+  /* 变光圈变焦（FE 28-70 F3.5-5.6：文件五个 ∞ 焦段是 F3.59 / 4.04 / 4.50 / 5.12 / 5.74）各焦距的 F/#：
+     按文件的 ∞ 焦段对 x = −1/f 线性插值（和变焦间隔用同一个自变量），两头不外推。
+     不是变焦、文件没写 F/#、或各焦段 F/# 都一样（恒定光圈）时返回 null */
+  function zoomFileFno(src) {
+    var zm = zoomModelNow(src);
+    if (!zm || zm.why) return null;
+    var nd = zm.nodes.filter(function (n) { return n.fno != null && n.fno > 0 && n.f > 0; });
+    if (nd.length < 2 || !nd.some(function (n) { return Math.abs(n.fno - nd[0].fno) > 1e-6; })) return null;
+    return function (f) {
+      var x = -1 / f, n = nd.length, j = 0;
+      if (x <= nd[0].x) return nd[0].fno;
+      if (x >= nd[n - 1].x) return nd[n - 1].fno;
+      while (j < n - 2 && x > nd[j + 1].x) j++;
+      return nd[j].fno + (x - nd[j].x) / (nd[j + 1].x - nd[j].x) * (nd[j + 1].fno - nd[j].fno);
+    };
+  }
+  /* 当前表格在变焦行程上对应的焦距（按变焦间隔认，不受对焦呼吸影响）；认不出返回 null */
+  function zoomFocalNow(src) {
+    src = src || cur;
+    var cp = camNow(src);
+    if (cp && !cp.why) { var f0 = camState(cp, src).f; return f0 > 0 && isFinite(f0) ? f0 : null; }
+    var zm = zoomModelNow(src);
+    if (!zm || zm.why) return null;
+    zoomCams(zm);
+    var gm = {}; zm.keys.forEach(function (k) { gm[k] = src.surfaces[k].T; });
+    var p = zoomEstimate(zm, gm);
+    return p < 0 ? -1 / p : null;
+  }
   function zoomModelNow(src) {
     src = src || cur;
     if (!src || !state.cfgs0 || !state.T0 || state.T0.length !== state.rows.length || src.surfaces.length !== state.rows.length) return null;
@@ -12170,17 +12264,26 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     } else if (P.rows.length) txt = '对焦组在凸轮上的 ∞ 位置（凸轮数据按 MTF 判据求的，不再按轴上 RMS 重新对焦）。';
     return { txt: txt, F: F, fin: fin };
   }
-  /* F/# 跟着对焦表的工作 F/# 按比例走（光阑物理大小固定）；孔径定义不是「工作 F/#」时不动 */
+  /* F/# 跟着变焦 / 对焦走。孔径定义是「工作 F/#」时按对焦表的工作 F/# 比例（光阑物理大小固定）；
+     对焦表里没有这两个状态的工作 F/#（lens-bench 引擎出的凸轮 ∞ 那一列是空的），或孔径定义是「像方 F/#」时，
+     按文件各 ∞ 焦段的 F/# 插值的比例走（zoomFileFno）：FE 28-70 F3.5-5.6 从广角端变到 67.9 mm，原来 F/# 停在 3.59 不动，
+     长焦端的光束粗一倍多、波前 PV 六千多个波。恒定光圈的变焦文件各焦段 F/# 相同，不动 */
   function camFno(P, S0, F, fNew) {
-    if ($('apmode').value !== 'fno') return '';
-    var o = camFocusAt(P, S0.f, S0.D), nw = F || camFocusAt(P, fNew, Infinity);
-    if (!o || !nw || o.wf == null || nw.wf == null) return '';
-    var cur = +$('fno').value; if (!(cur > 0)) return '';
-    var nv = cur * nw.wf / o.wf;
-    if (Math.abs(nv - cur) < 5e-4) return '';
+    var ap = $('apmode').value;
+    if (ap !== 'fno' && ap !== 'fnoinf') return '';
+    var fnow = +$('fno').value; if (!(fnow > 0)) return '';
+    var o = ap === 'fno' ? camFocusAt(P, S0.f, S0.D) : null, nw = ap === 'fno' ? (F || camFocusAt(P, fNew, Infinity)) : null;
+    var nv, how;
+    if (o && nw && o.wf != null && nw.wf != null) { nv = fnow * nw.wf / o.wf; how = '光阑物理大小固定，按对焦表的工作 F/# 比例'; }
+    else {
+      var ff = zoomFileFno();
+      if (!ff || !(S0.f > 0) || !(fNew > 0)) return '';
+      nv = fnow * ff(fNew) / ff(S0.f); how = '按文件各焦段的 F/# 插值';
+    }
+    if (!(nv > 0) || Math.abs(nv - fnow) < 5e-4) return '';
     $('fno').value = +nv.toFixed(4);
     var cfg = state.cfgs && state.cfgs[state.cfg]; if (cfg) cfg.fno = +nv.toFixed(4);
-    return '工作 F/# ' + (+cur.toFixed(3)) + ' → ' + (+nv.toFixed(3)) + '（光阑物理大小固定，按对焦表的工作 F/# 比例）。';
+    return (ap === 'fno' ? '工作 F/# ' : 'F/# ') + (+fnow.toFixed(3)) + ' → ' + (+nv.toFixed(3)) + '（' + how + '）。';
   }
   function camVig(optZ, surF) {
     if (!(state.vigAuto && state.vigAuto[state.cfg])) return '';
@@ -13626,7 +13729,8 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
   renderLensList($('brand').value);
   var saved = readHash();
   if (!restoreHash(saved)) {
-    var first = (LENSDB.index[0] && LENSDB.index[0].id) || '55za';
+    // 地址里没有状态（直接打开网站）：随机抽一颗，不再总是目录最顶上那颗
+    var first = randomLensId(null) || (LENSDB.index[0] && LENSDB.index[0].id) || '55za';
     syncLensSelects(first);
     loadLens(first);
     histBase();
