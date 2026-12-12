@@ -960,7 +960,8 @@
     };
     var g = [];
 
-    g.push('<line x1="' + xoff.toFixed(3) + '" y1="' + Y(0) + '" x2="' + (PX - xoff).toFixed(3) + '" y2="' + Y(0) +
+    // 光轴中心线：同 CODE V 的 VIE，从第 1 面顶点前 lead（= 入射段的长度）处画到像面，不再横贯整张图
+    g.push('<line x1="' + X(-(L.lead || 0)).toFixed(3) + '" y1="' + Y(0) + '" x2="' + X(s.zImg).toFixed(3) + '" y2="' + Y(0) +
       '" stroke="' + ink3 + '"' + sw(1) + dash('7 4') + ' opacity=".5"/>');
 
     // class="lglass"：手机上只给镜片这一组套锐化（head.html「图表锐化」），光线 / 轨迹这种细斜线锐化后出锯齿，不套

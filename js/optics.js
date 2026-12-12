@@ -943,13 +943,15 @@ var OPT = (function () {
   function launch(sys, thetaDeg, px, py, lambda, collect, ignoreAp) {
     var st = startRay(sys, thetaDeg, px, py), P = st.P, D = st.D;
     var r = traceRay(sys, P, D, lambda, collect, undefined, ignoreAp);
-    if (!r.ok) return r;
-    if (Math.abs(r.D[2]) < 1e-12) return { ok: false, pts: r.pts };
+    // D0 = 进第 1 面之前的单位方向（startRay 给的）。画 Layout 的入射段要沿它往回退，不能拿「首面交点 − 起算点」反推：
+    // 起算点可能落在交点后面（首面是很深的凹面、边缘矢高比起算平面还靠前），反推出来的方向就反了
+    if (!r.ok) { r.D0 = D; return r; }
+    if (Math.abs(r.D[2]) < 1e-12) return { ok: false, pts: r.pts, D0: D };
     var t = (sys.zImg - r.P[2]) / r.D[2];
     var ix = r.P[0] + t * r.D[0], iy = r.P[1] + t * r.D[1];
     if (collect) r.pts.push([ix, iy, sys.zImg]);
     return {
-      ok: true, x: ix, y: iy, pts: r.pts, P: r.P, D: r.D,
+      ok: true, x: ix, y: iy, pts: r.pts, P: r.P, D: r.D, D0: D,
       // 无限远物：各光线起点在同一 z 平面上，要折算到垂直入射方向的参考面（去掉倾斜项）；
       // 有限物距：所有光线同出一点，只差一个活塞项，不用修正；超大视场的起点本来就在垂直面上，也不用
       opl: r.opl + (st.opl0 || 0) + (st.pt || st.perp ? 0 : (D[0] * P[0] + D[1] * P[1]))
@@ -1644,44 +1646,22 @@ var OPT = (function () {
     var wls = byWvl ? opt.lambdas.map(function (L, i) { return { nm: L.nm, i: i }; })
       : [{ nm: opt.lambdas[opt.primary].nm, i: opt.primary }];
     var bundles = [], maxR = new Array(S.length).fill(0);
-    // 光线画到镜头前面多远。默认取总长的 10%，但超广角要再收一次：
-    // 60° 视场上，入射那一段每往前画 1 mm 就抬 1.8 mm，
-    // 照默认长度画完，画面高度会被入射段撑到镜头本身的两三倍，镜头缩成一小团。
-    // 这里限定入射段的抬升不超过首面半口径的 30%。
-    /* 入射段画到哪里为止：起点落在一个「虚拟前置球面」上，不是一个平面。
-       落在平面上的话，斜光线在画面上会拖得极长 —— 60° 视场每往前画 1 mm 就抬 1.8 mm ——
-       整张图的高度被入射段撑开，镜头本身缩成一小团（索尼 12-24 广角端就是这样）。
-       球面朝镜头方向弯回来，视场越大起点越靠近镜头，入射段自然短下去，
-       正是 Zemax 里在镜头最前面加一个带曲率半径的虚面的效果。
-       取顶点在 z = −lead、在首面口径 h1 处矢高约为 lead/2 的球：R = (h1² + s²) / (2s)，s = lead/2。
-       实测这条规则给 12-24 GM 解出 R ≈ 104，和手工在 Zemax 里加的 R = 100 基本一致。
-       这只是起步值，光线全部追完后还要按交点位置校一次，见 sphereOk。 */
-    var lead = Math.max(sys.totalTrack * 0.10, 2);
-    var zEnter = Math.min(0, sys.zEP) - lead;
-    var sEnt = lead * 0.5, rEnt = 0, zcEnt = 0, entRays = [];
-
-    /* 把入射段的起点挪到前置球面上。求线段 P0→P1 与球的交点，取先遇到的那个；
-       解不出来（球太小、光线打不到）就退回原来的平面裁剪。strict：只认球前半边的交点，打不到返回 null。 */
-    function entryPoint(P0, P1, strict) {
-      var dx = P1[0] - P0[0], dy = P1[1] - P0[1], dz = P1[2] - P0[2];
-      var wx = P0[0], wy = P0[1], wz = P0[2] - zcEnt;
-      var A = dx * dx + dy * dy + dz * dz;
-      if (A < 1e-18) return P0;
-      var B = 2 * (wx * dx + wy * dy + wz * dz);
-      var C = wx * wx + wy * wy + wz * wz - rEnt * rEnt;
-      var disc = B * B - 4 * A * C, t = null;
-      if (disc >= 0) {
-        var sq = Math.sqrt(disc), ta = (-B - sq) / (2 * A), tb = (-B + sq) / (2 * A);
-        if (ta >= 0 && ta <= 1) t = ta; else if (tb >= 0 && tb <= 1) t = tb;
-      }
-      if (strict) return t !== null && t === ta && P0[2] + t * dz < zcEnt ? [P0[0] + t * dx, P0[1] + t * dy, P0[2] + t * dz] : null;
-      if (t === null) {                                   // 退回平面
-        if (P0[2] >= zEnter || Math.abs(dz) < 1e-9) return P0;
-        t = (zEnter - P0[2]) / dz;
-        if (!(t >= 0 && t <= 1)) return P0;
-      }
-      return [P0[0] + t * dx, P0[1] + t * dy, P0[2] + t * dz];
-    }
+    /* 入射段照 CODE V 的 View Lens（VIE）画（12-12，作者要求和 CODE V 完全一样）：
+       每条光线从它和第 1 面的交点起，沿这条光线的入射方向往回画同一个长度 lead = 0.1 × Lref。
+       不是裁到一个平面、也不是裁到一个球面上——是「沿光线的长度」相同，所以：
+         · 首面是凹面（55 ZA）时边缘光线的起点比主光线更靠左（交点本身就靠左）；
+         · 斜视场的起点跟着视场角转，一束光线的起点连起来大致垂直于光线；
+         · 超广角 / 鱼眼的入射段也只有这么长，不会把画面撑高（原来用「虚拟前置球面」就是为了压这个）。
+       Lref（CODE V 的整图参考尺度）= max(第 1 面顶点到像面的距离 OAL S1..I, 1.2 × 各面及像面里最大的半口径)。
+       照相镜头都是 OAL 那一支（7.94 mm / 55 ZA）；只有口径比总长还大的结构（大口径薄透镜、单片）才走 1.2 × 半口径。
+       两支都是从 CODE V 2026 的出图文件（.plt，COM 的 OnPlotReady 事件接出来）里量的，入射段长度出入 ≤ 0.02 mm（图纸分辨率 0.001 inch）：
+         OAL：55 ZA 四个结构、EF 400/2.8L IS II、FE 14 GM、EF 100 Macro 七个结构（到 1:1，CODE V 默认也从第 1 面画起）；
+         1.2 × 半口径：自造的单片，CIR 25 / OAL 20 → Lref 30.00，CIR 40 → 48.01，CIR 10 → 20.01（回到 OAL）；像面半口径 54.10 / OAL 60 → 64.93。
+       和 CODE V 不一样的一处（有意的）：CODE V 的 Lref 还会取「画出来的像面半高」，而它默认把像面画成 EFL·tan(最大视场角) 那么高——
+       鱼眼（EF 15，89.5°）因此像面画成 1.8 m、入射段 183 mm，整张图缩成一个点。本页像面按实际光线落点画，这一项也按实际落点算（已含在上面的半口径里）。
+       光轴中心线同样从顶点前 lead 处画起（app.js）。物距有限、物点比 lead 还近时（显微物镜那种），起点就是物点本身。 */
+    var entRays = [];
+    var finiteObj = sys.zObj !== null && sys.zObj !== undefined;
 
     for (var f = 0; f < fieldsToDraw.length; f++) {
       var th = fieldsToDraw[f];
@@ -1708,7 +1688,7 @@ var OPT = (function () {
             if (!r.pts || r.pts.length < 2) continue;
             var pts = r.pts.slice();
             var poly = pts.map(function (p) { return [p[2], p[1]]; });
-            if (pts.length > 1) entRays.push({ P0: pts[0], P1: pts[1], poly: poly });   // 起点等球面定下来再挪
+            if (pts.length > 1) entRays.push({ P0: pts[0], P1: pts[1], D0: r.D0, poly: poly });   // 起点等画图半径定下来后统一挪到首面前 lead 处
             polys.push(poly);
             for (var k2 = 1; k2 < pts.length && k2 - 1 < S.length; k2++)
               maxR[k2 - 1] = Math.max(maxR[k2 - 1], Math.abs(pts[k2][1]));
@@ -1717,54 +1697,6 @@ var OPT = (function () {
         bundles.push({ field: th, fi: f, wi: wls[w].i, nm: wls[w].nm, rays: polys, span: span });
       }
     }
-
-    /* 起步仍是原来的球：首面口径 h1 处矢高 s。12-24 GM 这类原来就画得对的，结果不变（R ≈ 104）。
-       但要求每条光线和球的交点都落在球的前段、|y| ≤ 0.7R（矢高 ≤ 0.29R，曲率平缓的那一段）。
-       长焦首面口径小、R 跟着小，斜视场下缘的光线又比 h1 低，交点落到球的「腰」上甚至打不到球，
-       起点被拉到贴着首面、同一束里乱跳 —— 这时把 R 加大到刚好满足为止。 */
-    var h1 = S[0].sd || (opt.sdDraw && opt.sdDraw[0]) || Math.max(sys.epd / 2, lead);
-    function sphereOk(R) {
-      rEnt = R; zcEnt = zEnter + R;
-      for (var q = 0; q < entRays.length; q++) {
-        var e = entRays[q]; if (e.side) continue;
-        var p = entryPoint(e.P0, e.P1, true);
-        if (!p || Math.hypot(p[0], p[1]) > 0.7 * R) return false;
-      }
-      return true;
-    }
-    function fitSphere() {
-      var R0 = (h1 * h1 + sEnt * sEnt) / (2 * sEnt);
-      if (sphereOk(R0)) return R0;
-      var Rlo = R0, Rhi = R0, g;
-      for (g = 0; g < 80 && !sphereOk(Rhi); g++) { Rlo = Rhi; Rhi *= 1.25; }
-      if (g === 80 && !sphereOk(Rhi)) return null;
-      for (var it = 0; it < 30; it++) { var Rm = (Rlo + Rhi) / 2; if (sphereOk(Rm)) Rhi = Rm; else Rlo = Rm; }
-      return Rhi;
-    }
-    /* 超过 ~100° 的鱼眼视场是从镜头侧后方射进首面边缘的（220° 的 Fisheye-Nikkor 6mm），
-       多大的前置球面都截不到它，拟合会一路放大到失败、入射段退回几百毫米外的起点，整张图被撑开。
-       只有「怎么都拟合不上」时才把这些侧入光线剔出去单独处理，能拟合的镜头（含 95° 的佳能双鱼眼）一位不变：
-       剔掉的那几条入射段按其余光线里最长的那段截断。 */
-    var Rok = fitSphere();
-    if (Rok === null) {
-      var Rbig = rEnt;
-      entRays.forEach(function (e) { var p = entryPoint(e.P0, e.P1, true); if (!p || Math.hypot(p[0], p[1]) > 0.7 * Rbig) e.side = true; });
-      Rok = fitSphere();
-      if (Rok === null) Rok = Rbig;
-    }
-    rEnt = Rok; zcEnt = zEnter + Rok;                    // 前置球面半径（凸面朝物方）、球心
-    var segMax = lead;
-    entRays.forEach(function (e) {
-      if (e.side) return;
-      var p = entryPoint(e.P0, e.P1);
-      e.poly[0] = [p[2], p[1]];
-      segMax = Math.max(segMax, Math.hypot(e.P1[2] - p[2], e.P1[1] - p[1]));
-    });
-    entRays.forEach(function (e) {
-      if (!e.side) return;
-      var dz = e.P0[2] - e.P1[2], dy = e.P0[1] - e.P1[1], L0 = Math.hypot(dz, dy), k = L0 > segMax ? segMax / L0 : 1;
-      e.poly[0] = [e.P1[2] + k * dz, e.P1[1] + k * dy];
-    });
 
     /* 每面的画图半径。优先级：
          面上写死的通光 (CODE V CIR) → 文件里的画图半口径 (Zemax DIAM/FLAP) → 光线包络反推。
@@ -1822,6 +1754,27 @@ var OPT = (function () {
       draw[dn] = Math.min(draw[dn], lo);
     }
 
+    // 入射段（CODE V VIE 的画法，见上）。放在画图半径定下来之后：Lref 要用到各面的半口径
+    var imgR = 0;
+    bundles.forEach(function (b) { b.rays.forEach(function (r) {
+      var pe = r[r.length - 1];
+      if (pe && Math.abs(pe[0] - sys.zImg) < 1e-6) imgR = Math.max(imgR, Math.abs(pe[1]));
+    }); });
+    var maxSd = imgR;
+    for (var je = 0; je < S.length; je++) if (isFinite(draw[je])) maxSd = Math.max(maxSd, draw[je]);
+    var lead = Math.max(0.10 * Math.max(Math.abs(sys.totalTrack), 1.2 * maxSd), 1e-6);
+    var zEnter = -lead;
+    entRays.forEach(function (e) {
+      var D0 = e.D0, dist = lead;
+      if (!D0) return;
+      if (finiteObj) {                                     // P0 是物点：在交点前方、比 lead 还近时只回到物点
+        var tObj = (e.P1[0] - e.P0[0]) * D0[0] + (e.P1[1] - e.P0[1]) * D0[1] + (e.P1[2] - e.P0[2]) * D0[2];
+        if (tObj > 1e-12 && tObj < dist) dist = tObj;
+      }
+      e.poly[0] = [e.P1[2] - dist * D0[2], e.P1[1] - dist * D0[1]];
+      if (e.poly[0][0] < zEnter) zEnter = e.poly[0][0];
+    });
+
     /* 轮廓折线允许偏离真实面型多少（mm）。Layout 最多放大 40×：整图宽约等于 zImg − zEnter 再加两边留白，
        面板再宽也就 1600 px 上下，40× 时 1 mm 顶多 40·1600/span 像素；取 4e-6·span，最大放大下偏差仍 < 0.3 px。 */
     var tolP = Math.max(4e-6 * Math.max(sys.zImg - zEnter, 1), 1e-6);
@@ -1836,7 +1789,7 @@ var OPT = (function () {
         cemented: i2 > 0 && S[i2 - 1].isGlass
       });
     }
-    return { elements: elems, bundles: bundles, maxR: maxR, drawSd: draw, fields: fieldsToDraw, zEnter: zEnter, byWvl: byWvl, sdStop: sys.sdStop };
+    return { elements: elems, bundles: bundles, maxR: maxR, drawSd: draw, fields: fieldsToDraw, zEnter: zEnter, lead: lead, byWvl: byWvl, sdStop: sys.sdStop };
   }
 
   function safeSag(s, r) {
