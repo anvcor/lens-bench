@@ -104,7 +104,7 @@
   var DASH = ['', '5 2.5', '1.6 2.4', '8 2.5 1.6 2.5', '11 3', '2 2 7 2'];
 
   var state = { rows: [], stop: 0, sel: 0, wl: wlSet('p5'), pri: 1,
-                cfgs: null, cfg: 0, vigH: null, sdDraw: null, sdAp: null, vigAuto: null, cfgs0: null, T0: null, libId: null, imp: false, zoomcam: null, camUser: false };
+                cfgs: null, cfg: 0, vigH: null, sdDraw: null, sdAp: null, vigAuto: null, cfgs0: null, T0: null, libId: null, imp: false, zoomcam: null, camUser: false, vigCoord: null };
   // libId = 当前处方来自镜头库的哪颗（导入的文件 / 旧链接认不出时为 null）；imp = 当前是导入的文件（记录在 sessionStorage）
   // cfgs0 / T0 = 载入时文件原样的多重结构和各面厚度，只给「最佳对焦」认对焦凸轮用（界面改动会写回 cfgs）
   // cfgs = 多重结构；vigH = 渐晕表对应的像高列表；sdDraw = 画图半口径；
@@ -705,6 +705,13 @@
       var thv = state.vigH.map(function (h) {
         return st.fmode === 'height' ? OPT.angleForHeight(sys, h, lamV) : h;
       });
+      /* 文件的渐晕系数不在光阑坐标上（Zemax 关瞄准 / CODE V 的入瞳坐标）：第一次算到这个结构时换算一次，
+         原表留在 vigFile（同 tools/setvig.js，镜头库里的已经换算过、带着 vigFile，这里不会再动） */
+      if ((state.vigCoord === 'ep' || state.vigCoord === 'cvep') && !cfgNow.vigFile) {
+        var sysB = state.vigCoord === 'ep' ? OPT.buildSystem(p.surfaces, Object.assign({}, opt, { rayAiming: false })) : sys;
+        cfgNow.vigFile = JSON.parse(JSON.stringify(vsrc));
+        cfgNow.vig = vsrc = OPT.vigToStop(sys, sysB, cfgNow.vigFile, thv, lamV, state.vigCoord);
+      }
       sys.vig = { th: thv, vuy: vsrc.vuy, vly: vsrc.vly || vsrc.vuy,
                   vux: vsrc.vux || vsrc.vuy, vlx: vsrc.vlx || vsrc.vux || vsrc.vuy };
     }
@@ -2684,6 +2691,7 @@
     state.vigH = e.vigH ? e.vigH.slice() : null;
     state.sdDraw = e.sdDraw ? e.sdDraw.slice() : null;
     state.sdAp = e.sdAp ? e.sdAp.slice() : null;
+    state.vigCoord = e.vigCoord || null;          // 文件渐晕系数的坐标（'ep' Zemax 关瞄准 / 'cvep' CODE V），见 compute()
     // 镜头库里预先跑过「一键渐晕」的那份（tools/setvig.js 写的），载入即生效；
     // 文件自带的系数还在 cfgs[i].vig 里，按一下工具栏那个键就能换回去。
     state.vigAuto = e.vigAuto ? JSON.parse(JSON.stringify(e.vigAuto)) : null;

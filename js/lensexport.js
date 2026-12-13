@@ -14,7 +14,7 @@ var LENSEXPORT = (function () {
              多结构时逐结构 APER。.seq 一律写入瞳直径（逐结构 ZOO EPD）：CODE V 的 FNO 在有限共轭下是工作 F 数，
              和本页的像方 F/# 不是一个量，写 EPD 两边的入瞳才一致。
        视场：库里镜头用原文件的视场表（vigH，按当前最大视场等比缩放），否则 0 / .3 / .5 / .7 / .85 / 1。
-       渐晕：各结构「按通光」的表（vigAuto）或文件系数，按视场插值。.zmx 写 VDY/VCY（逐结构 FVDY/FVCY），.seq 直接写 VUY/VLY。
+       渐晕：各结构「按通光」的表（vigAuto）或文件系数，按视场插值。.zmx 写 VDY/VCY（逐结构 FVDY/FVCY），.seq 写 VUY/VLY（换算到 CODE V 的入瞳坐标，见 exVigCV）。
        通光：写了 CIR 的面和真实通光 sdAp（光阑面除外）→ .zmx 固定半口径 + 浮动通光（FLAP），.seq 的 CIR。
        面型：偶次非球面到 r¹⁶ 用 EVENASPH，更高用 XASPHERE（.seq 的 ASP 到 J = r²⁰）；奇次 → XOSPHERE / SPS ODD；
              衍射面 → BINARY_2 / DIF DOE（HCO = 相位 × λ₀/2π，λ₀ 取主波长，HOR 1）。写法照 patent-lens-to-excel 的 make_zmx / make_seq。
@@ -80,6 +80,17 @@ var LENSEXPORT = (function () {
     }
     return null;
   }
+  /* .seq 的渐晕系数要写成 CODE V 的坐标：入瞳平面上、以瞄准的真实主光线为中心、按 EPD/2 归一化（见 optics.js vigToStop）。
+     本页的表（vigAuto / 换算过的文件表）在光阑坐标上，原样写进去 CODE V 会把瞳放错（Z 35/1.8 S 最大视场上缘差 0.10）。
+     .zmx 不用换：瞄准打开（RAIM 2）时 Zemax 的归一化瞳坐标就在光阑上。 */
+  function exVigCV(S2, opt, fno, obj, st, vig, fv) {
+    if (!vig) return null;
+    var sysA = OPT.buildSystem(S2, Object.assign({}, opt, { fno: fno, epd: fno, objDist: obj, rayAiming: true }));
+    if (!sysA.aiming) return vig;
+    var lam = opt.lambdas[opt.primary].nm / 1000;
+    var ths = fv.map(function (h) { return st.fmode === 'height' ? (h ? OPT.angleForHeight(sysA, h, lam) : 0) : h; });
+    return OPT.vigToCodeV(sysA, vig, ths, lam);
+  }
   /* 整颗镜头的导出模型：视场、各结构的面值 / 物距 / 孔径 / 入瞳 / 渐晕 */
   /* X = { st, opt, S, cfgs, cfg, rowsN, vigH, vigAuto, sdAp, name }：网页传当前页面的状态，tools/fcseq.js 照这个形状拼 */
   function exModel(X) {
@@ -105,8 +116,9 @@ var LENSEXPORT = (function () {
       var sys = OPT.buildSystem(S2, Object.assign({}, opt, { fno: fno, epd: fno, objDist: obj }));
       // 最大视场：当前结构按页面上的；其他结构有自己的（按结构改视场的镜头）就用自己的，否则同页面
       var fovC = (isCur || !c || c.fov == null) ? st.fov : +c.fov;
-      return { title: (c && c.title) || name, T: T, R: R, obj: sys.objDist, fno: fno, epd: sys.epd, vig: exVig(X, cs ? ci : X.cfg, fr),
-               fv: fr.map(function (f) { return +(f * fovC).toPrecision(12); }) };
+      var vig = exVig(X, cs ? ci : X.cfg, fr), fv = fr.map(function (f) { return +(f * fovC).toPrecision(12); });
+      return { title: (c && c.title) || name, T: T, R: R, obj: sys.objDist, fno: fno, epd: sys.epd, vig: vig, vigCV: exVigCV(S2, opt, fno, obj, st, vig, fv),
+               fv: fv };
     });
     // 基准视场表（YFLN / YRI）= 第 1 个结构的；fvVary = 各结构视场不全相同，要逐结构写（Zemax YFIE / CODE V ZOO YRI）
     var fvVary = cfgs.some(function (c) { return c.fv.some(function (v, f) { return Math.abs(v - cfgs[0].fv[f]) > 1e-9; }); });
@@ -295,7 +307,7 @@ var LENSEXPORT = (function () {
     wrap(ang ? 'XAN  ' : 'XRI  ', zeros); wrap(ang ? 'YAN  ' : 'YRI  ', fv);
     if (ang && Math.max.apply(null, M.fv) > 90) L.push('WID   Y');
     wrap('WTF  ', ones);
-    if (C0.vig) ['vux', 'vlx', 'vuy', 'vly'].forEach(function (k) { wrap(k.toUpperCase() + '  ', C0.vig[k].map(exN)); });
+    if (C0.vigCV) ['vux', 'vlx', 'vuy', 'vly'].forEach(function (k) { wrap(k.toUpperCase() + '  ', C0.vigCV[k].map(exN)); });
     L.push('SO    0 ' + (isFinite(C0.obj) ? exN(C0.obj) : '0.1e11'));
     var CV = 'ABCDEFGHJ';
     M.S.forEach(function (s, i) {
@@ -358,9 +370,9 @@ var LENSEXPORT = (function () {
         if (M.cfgs.some(function (c) { return Math.abs(c.fv[f] - M.fv[f]) > 1e-9; }))
           wrap('ZOO   ' + (ang ? 'YAN' : 'YRI') + ' F' + (f + 1), M.cfgs.map(function (c) { return exN(c.fv[f]); }));
       });
-      if (M.cfgs.some(function (c) { return c.vig; }))
+      if (M.cfgs.some(function (c) { return c.vigCV; }))
         ['vuy', 'vly', 'vux', 'vlx'].forEach(function (k) {
-          M.fv.forEach(function (_, f) { wrap('ZOO   ' + k.toUpperCase() + ' F' + (f + 1), M.cfgs.map(function (c) { return exN(c.vig ? c.vig[k][f] : 0); })); });
+          M.fv.forEach(function (_, f) { wrap('ZOO   ' + k.toUpperCase() + ' F' + (f + 1), M.cfgs.map(function (c) { return exN(c.vigCV ? c.vigCV[k][f] : 0); })); });
         });
     }
     L.push('GO');

@@ -1963,6 +1963,77 @@ var OPT = (function () {
     if (!q) return false;
     return launch(sys, theta, q.ex, q.ey, lam, false).ok;
   }
+
+  /* ---------- 文件渐晕系数的瞳坐标 → 本页的光阑坐标 ----------
+     本页的归一化瞳坐标定义在光阑面上（瞄准，pupilXY）。文件里的 VUY / VLY / VUX / VLX 不一定是这套坐标：
+       'ep'   Zemax 关光线瞄准（RAIM 0）：近轴入瞳平面上、以光轴为中心、按入瞳半径归一化（6.17）；
+       'cvep' CODE V .seq：入瞳平面上、以「瞄准到光阑中心的真实主光线」为中心、按近轴入瞳半径 EPD/2 归一化。
+              2026-12-13 用 COM 读 CODE V 2026 的参考光线 R2–R4 实测：库里 6 份 .seq 的边缘光线按这个定义发出，
+              逐面落点和 CODE V 差 ≤ 5e-5 mm；按光阑坐标理解则在首面差 1 mm 以上（Z 35/1.8 S 最大视场上缘差 0.10）。
+     每个视场把上下 / 左右边缘按文件坐标发一条光线，读它落在光阑面上的归一化位置；x 边缘：'ep' 取文件坐标下瞳的中心行，
+     'cvep' 取 CODE V 的参考光线 R4 / R5（主光线那一行，见下）。
+     sysA 瞄准、sysB 不瞄准（'ep' 才用）；ths 各视场角（度）。'ep' 照 tools/setvig.js 原来的写法逐字搬过来（除以 sdStop），
+     'cvep' 按 pupilXY 的约定除以 0.9995·sdStop——换算出来的系数代回 pupilXY 就是同一条光线。追不通的边缘保留原值。 */
+  function vigEdgeStop(sys, th, ex, ey, lam, axis, k) {
+    var st = startRay(sys, th, ex, ey);
+    var r = traceRay(sys, st.P, st.D, lam, true, undefined, true);
+    var p = r && r.pts && r.pts[sys.stopIdx + 1];
+    return p ? p[axis] / (sys.sdStop * k) : null;
+  }
+  function vigToStop(sysA, sysB, v, ths, lam, mode) {
+    var out = { vuy: [], vly: [], vux: [], vlx: [] }, epr = sysA.epd / 2;
+    var cl = function (x) { return Math.max(0, Math.min(1.999, x)); };
+    for (var i = 0; i < v.vuy.length; i++) {
+      var th = ths[i];
+      var hi = 1 - v.vuy[i], lo = -1 + (v.vly ? v.vly[i] : v.vuy[i]);
+      var xh = 1 - ((v.vux && v.vux[i]) || 0), xl = -1 + ((v.vlx && v.vlx[i]) || 0), cyEP = (hi + lo) / 2;
+      var map = null;
+      if (mode === 'ep') {
+        map = function (ux, uy, axis) {
+          var P = pupilXY(sysB, th, ux, uy, lam); if (!P) return null;
+          return vigEdgeStop(sysB, th, P.ex, P.ey, lam, axis, 1);
+        };
+      } else if (mode === 'cvep') {
+        var c0 = aim(sysA, th, 0, 0, lam);
+        if (c0) map = function (ux, uy, axis) { return vigEdgeStop(sysA, th, c0.ex + ux * epr, c0.ey + uy * epr, lam, axis, 0.9995); };
+      }
+      var sy = map ? [map(0, lo, 1), map(0, hi, 1)] : [null, null];
+      var sx;
+      if (mode === 'cvep') {
+        /* CODE V 的 VUX / VLX 定义在主光线那一行（入瞳 y = 0）：那一行的弧矢边缘光线正好贴通光，中心行上的不贴（实测）。
+           就取它的参考光线 R4 / R5 落在光阑上的 x。本页的椭圆在中心行上量弧矢半宽，渐晕瞳又常常不是椭圆
+           （Z 35/1.8 S 最大视场光阑上 x 极限：中心行 0.867、主光线行 0.833，S6 只从一侧挡），所以这一项只能做到这个程度。 */
+        sx = map ? [map(xl, 0, 0), map(xh, 0, 0)] : [null, null];
+      } else sx = map ? [map(xl, cyEP, 0), map(xh, cyEP, 0)] : [null, null];
+      var gy = (sy[0] == null || sy[1] == null) ? [lo, hi] : sy;
+      var gx = (sx[0] == null || sx[1] == null) ? [xl, xh] : sx;
+      out.vuy.push(cl(1 - gy[1])); out.vly.push(cl(1 + gy[0]));
+      out.vux.push(cl(1 - gx[1])); out.vlx.push(cl(1 + gx[0]));
+    }
+    return out;
+  }
+  /* 反过来：本页光阑坐标的渐晕表 → CODE V 的入瞳坐标（导出 .seq 用）。sysA 必须是瞄准的系统。
+     x 边缘按 CODE V 的约定取主光线那一行（光阑 y = 0）上本页椭圆的宽度。 */
+  function vigToCodeV(sysA, v, ths, lam) {
+    var out = { vuy: [], vly: [], vux: [], vlx: [] }, epr = sysA.epd / 2;
+    // CODE V 允许负的渐晕系数（瞳比名义入瞳大，入瞳像差让真实边缘光线落在 EPD/2 之外），不能截到 0
+    var cl = function (x) { return Math.max(-0.999, Math.min(1.999, x)); };
+    for (var i = 0; i < v.vuy.length; i++) {
+      var th = ths[i], c0 = aim(sysA, th, 0, 0, lam);
+      var hi = 1 - v.vuy[i], lo = -1 + v.vly[i], xh = 1 - v.vux[i], xl = -1 + v.vlx[i], cy = (hi + lo) / 2, ay = (hi - lo) / 2;
+      var ep = function (ux, uy, axis) {
+        if (!c0) return null;
+        var q = pupilXY(sysA, th, ux, uy, lam); if (!q) return null;
+        return axis ? (q.ey - c0.ey) / epr : (q.ex - c0.ex) / epr;
+      };
+      // CODE V 的弧矢系数在主光线那一行（光阑 y = 0）量：本页椭圆在那一行的宽度
+      var t = ay > 1e-12 ? cy / ay : 0, w = Math.sqrt(Math.max(0, 1 - t * t)), cx = (xh + xl) / 2, ax = (xh - xl) / 2;
+      var a = ep(0, hi, 1), b = ep(0, lo, 1), c = ep(cx + ax * w, 0, 0), d = ep(cx - ax * w, 0, 0);
+      out.vuy.push(cl(1 - (a == null ? hi : a))); out.vly.push(cl(1 + (b == null ? lo : b)));
+      out.vux.push(cl(1 - (c == null ? xh : c))); out.vlx.push(cl(1 + (d == null ? xl : d)));
+    }
+    return out;
+  }
   /* 沿指定轴求未渐晕的瞳区间；axis='y' 子午，'x' 弧矢 */
   /* 用 CODE V .seq 里 SETVIG 存下来的渐晕系数直接给出瞳区间（按视场线性插值）。
      很多 .seq 只在像面写 CIR，镜片没有通光孔径，靠追迹根本判不出渐晕，这时这张表就是唯一依据。 */
@@ -2384,6 +2455,14 @@ var OPT = (function () {
     var wls = byWvl ? opt.lambdas.map(function (L, i) { return { nm: L.nm, i: i }; })
       : [{ nm: opt.lambdas[opt.primary].nm, i: opt.primary }];
     var bundles = [], maxR = new Array(S.length).fill(0);
+    // 放开孔径追出来的一条光线在写死通光（CIR）上的最大相对超出量；pts[0] 是起算点，pts[k + 1] 落在面 k 上
+    var LAY_APTOL = 1e-4;
+    function layApOver(pts) {
+      var w = 0;
+      for (var k = 0; k < S.length && k + 1 < pts.length; k++)
+        if (S[k].sd) w = Math.max(w, Math.sqrt(pts[k + 1][0] * pts[k + 1][0] + pts[k + 1][1] * pts[k + 1][1]) / S[k].sd - 1);
+      return w;
+    }
     /* 入射段照 CODE V 的 View Lens（VIE）画（12-12，作者要求和 CODE V 完全一样）：
        每条光线从它和第 1 面的交点起，沿这条光线的入射方向往回画同一个长度 lead = 0.1 × Lref。
        不是裁到一个平面、也不是裁到一个球面上——是「沿光线的长度」相同，所以：
@@ -2423,6 +2502,13 @@ var OPT = (function () {
             } else q2 = pupilAt(sys, th, u, lam);
             if (!q2) continue;
             var r = launch(sys, th, q2.ex, q2.ey, lam, true);
+            /* 被写死的通光（.seq 的 CIR）挡住、但只超出末位的，照常画完：瞳缘本来就定在「刚好通过」的那一点，
+               渐晕表求根 1e-9 的精度、视场角反解和表内插值都会让它落到另一侧，判据又是 1e-7 —— 结果约一半的边缘光线
+               在限制面上被截成半截（Z 35/1.8 S、Noct、RF 50/1.4 VCM 等 .seq 来源的镜头）。超得多的照旧截断，那是真对不上。 */
+            if (!r.ok && r.vignetted) {
+              var rf = launch(sys, th, q2.ex, q2.ey, lam, true, true);
+              if (rf.ok && layApOver(rf.pts) <= LAY_APTOL) r = rf;
+            }
             if (!r.pts || r.pts.length < 2) continue;
             var pts = r.pts.slice();
             var poly = pts.map(function (p) { return [p[2], p[1]]; });
@@ -2903,6 +2989,7 @@ var OPT = (function () {
     // 核对用的开关（tools/batchcheck.js）：batch = 成批追迹，newton = 视场角先试二元牛顿。关掉后结果必须分别和开着时逐位相同 / 在容差内
     _cfg: function (o) { if (o.batch !== undefined) BATCH = !!o.batch; if (o.newton !== undefined) ANGN = !!o.newton; return { batch: BATCH, newton: ANGN }; },
     batchBind: batchBind, batchOut: batchOut, launchAp: launchAp, setVigScalar: setVigScalar,
+    vigToStop: vigToStop, vigToCodeV: vigToCodeV,
     spotDiagram: spotDiagram, spotPrepare: spotPrepare, spotTrace: spotTrace, spotStats: spotStats, spotRaster: spotRaster,
     _aimLookup: aimLookup,
     defocusDepths: defocusDepths, axialBlur: axialBlur, hardApertures: hardApertures,

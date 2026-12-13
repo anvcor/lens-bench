@@ -814,6 +814,9 @@ var LENSIO = (function () {
           + '「近轴入瞳」坐标下算的，而本页的归一化瞳坐标定义在光阑面上。两套坐标在大视场差很多，'
           + '直接混用会把瞳的位置和大小整个算错。已由 tools/setvig.js 逐视场追迹换算到光阑坐标。');
     }
+    /* CODE V 的渐晕系数一律写在入瞳上：以瞄准到光阑中心的真实主光线为中心、按近轴入瞳半径 EPD/2 归一化
+       （COM 读参考光线 R2–R4 实测，见 optics.js vigToStop）。和 Zemax 不同，它没有开关可判。 */
+    else if (!s._zmx && L.cfgs && L.cfgs.some(function (c) { return c && c.vig && c.vig.vuy; })) L.vigCoord = 'cvep';
     L.sub = lensSub(L);
     return L;
   }
