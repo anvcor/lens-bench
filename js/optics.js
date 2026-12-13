@@ -454,6 +454,93 @@ var OPT = (function () {
     return v;
   }
 
+  /* ---------- 精简公式（12-13，作者要求提速；来源 docs/fast_ray_trace_handoff.md §2.2，和 tools/fasttrace.js 的 lean 版逐字对应）----------
+     平面、球面、偶次非球面 / 圆锥面换成光线追迹教科书的两步写法：先沿光线平移到顶点切平面 tp = −(Pz − zv)/vz，再解交点。
+       平面：  1 次除法 + 1 次开方；
+       球面：  c·t² + 2g·t + h = 0 取靠顶点的根 t = h / (ξ − g)，判别式的平方根 ξ 就是 cos I，法线 (−c·x, −c·y, 1 − c·z) 天然是单位长，
+               每面 2 次开方 + 2 次除法（原写法 5 次开方、约 10 次除法，前后一条依赖链）；
+       非球面：圆锥面的闭式解起步，牛顿最多 NIT_A 步（|z − sag| < 1e-11 停，同原判据），矢高和斜率用 Horner 按 r² 求，全程不开方求 r、
+               不除以 r（轴上不用特判），法线只在收敛后归一化一次。
+     结果和原写法只差末位舍入（落点 / 光程 1e-11 mm 量级，MTF 1e-11 量级）。
+     不走精简公式、照旧用原写法的：带奇次项的非球面（aspo）、衍射面（leanMode = 0）；以及一条光线在某面上碰到下面这些情形时，那一面退回原写法
+     （之后的面照常）：入射很斜（vz < cos 80°，鱼眼前组 —— 原写法有「先碰到的根」那套判断）、打在球面背面（g ≥ 0）、交点过了赤道（1 − c·z ≤ 0）、
+     没交点、非球面 NIT_A 步没收敛（原写法有扫描 + 二分的 asphHit 兜底）。
+     成批追迹（batchBind）的每条光线和这里逐字相同，所以逐条和成批的结果逐位相同（tools/batchcheck.js 核对）。 */
+  var NIT_A = 4;
+  function leanMode(s) {
+    if (s.doe) return 0;
+    if (s.asph.length || s.aspo) return (s.aspo && s.aspo.length) ? 0 : 3;
+    var c = s.R ? 1 / s.R : 0;
+    return c === 0 ? 1 : (s.k === 0 && Math.abs(c) >= 1e-14) ? 2 : 3;
+  }
+  /* 一面的精简追迹：P / D 就地更新。返回 0 = 通过（LS_D = 这一段的光程，LS_R2 = 落点半径²），1 = 挡住 / 全反射 / 没交点（LS_TIR），
+     2 = 这一面要退回原写法（P / D 不动）。sdl2 = (通光 × 1.0000001)²，不查通光时给 Number.MAX_VALUE */
+  var LS_D = 0, LS_R2 = 0, LS_TIR = false;
+  function leanStep(s, md, zvi, np, nn, P, D, sdl2) {
+    var c = s.R ? 1 / s.R : 0, mu = np / nn, m2 = mu * mu;
+    var vx = D[0], vy = D[1], vz = D[2], tp = -(P[2] - zvi) / vz, x, y, z, s2, r2;
+    if (md === 1) {                                          // 平面
+      x = P[0] + tp * vx; y = P[1] + tp * vy;
+      s2 = 1 - m2 * (1 - vz * vz);
+      if (!(vz >= 1e-9)) return 2;
+      r2 = x * x + y * y;
+      if (!(s2 >= 0) || r2 > sdl2) { LS_TIR = !(s2 >= 0); return 1; }
+      LS_D = np * tp; LS_R2 = r2;
+      P[0] = x; P[1] = y; P[2] = zvi;
+      D[0] = mu * vx; D[1] = mu * vy; D[2] = Math.sqrt(s2);
+      return 0;
+    }
+    var lx = P[0] + tp * vx, ly = P[1] + tp * vy;
+    if (md === 2) {                                          // 球面
+      var h = c * (lx * lx + ly * ly), g = c * (lx * vx + ly * vy) - vz, dl = g * g - c * h;
+      var xi = Math.sqrt(dl), t = h / (xi - g);
+      x = lx + t * vx; y = ly + t * vy; z = t * vz;
+      var nz = 1 - c * z;
+      s2 = 1 - m2 * (1 - dl);
+      if (!(vz >= WIDE_COS) || !(g < 0) || !(nz > 0)) return 2;
+      r2 = x * x + y * y;
+      if (!(dl >= 0) || !(s2 >= 0) || r2 > sdl2) { LS_TIR = dl >= 0 && !(s2 >= 0); return 1; }
+      var f = Math.sqrt(s2) - mu * xi, fc = f * c;
+      LS_D = np * (tp + t); LS_R2 = r2;
+      P[0] = x; P[1] = y; P[2] = z + zvi;
+      D[0] = mu * vx - fc * x; D[1] = mu * vy - fc * y; D[2] = mu * vz + f * nz;
+      return 0;
+    }
+    // 偶次非球面 / 圆锥面
+    var k1 = 1 + s.k, k1c2 = k1 * c * c, A = s.asph, na = A.length;
+    var h3 = c * (lx * lx + ly * ly), g3 = c * (lx * vx + ly * vy) - vz, dl3 = g3 * g3 - c * (vx * vx + vy * vy + k1 * vz * vz) * h3;
+    var t3 = h3 / (Math.sqrt(dl3) - g3), e, f3;
+    for (var it = 0; ; it++) {
+      x = lx + t3 * vx; y = ly + t3 * vy; z = t3 * vz; r2 = x * x + y * y;
+      var ps = 0, pe = 0;
+      if (na) {
+        ps = A[na - 1]; pe = (2 * (na - 1) + 4) * A[na - 1];
+        for (var m = na - 2; m >= 0; m--) { ps = ps * r2 + A[m]; pe = pe * r2 + (2 * m + 4) * A[m]; }
+      }
+      var sq = Math.sqrt(1 - k1c2 * r2), inv = 1 / (sq * (1 + sq));
+      e = c * ((1 + sq) * inv) + r2 * pe; f3 = z - (c * r2 * (sq * inv) + r2 * r2 * ps);
+      if (Math.abs(f3) < 1e-11 || it === NIT_A) break;
+      t3 -= f3 / (vz - e * (x * vx + y * vy));
+    }
+    if (!(vz >= WIDE_COS) || !(g3 < 0) || !(dl3 >= 0) || !(Math.abs(f3) < 1e-11)) return 2;
+    var ninv = 1 / Math.sqrt(e * e * r2 + 1), nx = -(e * x * ninv), ny = -(e * y * ninv);
+    var ci = vx * nx + vy * ny + vz * ninv;
+    s2 = 1 - m2 * (1 - ci * ci);
+    if (!(s2 >= 0) || r2 > sdl2) { LS_TIR = !(s2 >= 0); return 1; }
+    var ff = Math.sqrt(s2) - mu * ci;
+    LS_D = np * (tp + t3); LS_R2 = r2;
+    P[0] = x; P[1] = y; P[2] = z + zvi;
+    D[0] = mu * vx + ff * nx; D[1] = mu * vy + ff * ny; D[2] = mu * vz + ff * ninv;
+    return 0;
+  }
+  /* 通光判据的平方（同 leanStep 的 sdl2）：不查通光、或这面没写通光时给 Number.MAX_VALUE */
+  function sdLim2(s, ignoreAp) {
+    var sd = s.sd;
+    if (ignoreAp || sd === null || sd === undefined || sd !== sd) return Number.MAX_VALUE;
+    var sdl = sd * 1.0000001;
+    return sdl * sdl;
+  }
+
   /* ---------- 单条光线的实追迹 ----------
      P/D 为全局坐标（z 沿光轴，面 0 顶点在 z=0）
      返回 {ok, pts:[[x,y,z]...], D, blockedAt}
@@ -469,7 +556,21 @@ var OPT = (function () {
     var apMax = 0, apIdx = -1;
 
     for (var i = 0; i < nEnd; i++) {
-      var s = S[i];
+      var s = S[i], md = leanMode(s);
+      if (md) {
+        var nL = nOf(s, lambda), ls = leanStep(s, md, zv[i], nPrev, nL, P, D, sdLim2(s, ignoreAp));
+        if (ls === 1) return LS_TIR ? { ok: false, pts: pts, blockedAt: i, tir: true } : { ok: false, pts: pts, blockedAt: i, vignetted: true };
+        if (ls === 0) {
+          if (apChk !== undefined && apChk !== null) {
+            var acL = apChk[i];
+            if (acL) { var qL = Math.sqrt(LS_R2) / acL; if (qL > apMax) { apMax = qL; apIdx = i; } }
+          }
+          opl += LS_D;
+          if (collect) pts.push([P[0], P[1], P[2]]);
+          nPrev = nL;
+          continue;
+        }
+      }
       var lx = P[0], ly = P[1], lz = P[2] - zv[i];      // 局部坐标
       // 先平移到该面的切平面再解交点。二次方程按 |t| 最小取根，若起点远在面后方
       // （物距有限、或首面曲率半径很大时会出现），最小根会落到球面的另一侧——
@@ -814,6 +915,17 @@ var OPT = (function () {
        · 瞳像差大的地方牛顿有多个解，从上一条光线出发会跳到另一支上。
      两件事合起来的后果实测过：FE 12-24mm GM 的 Z2 最大视场多放了 3.5mm 的光（穿模），
      唯卓仕 55/1.8 的 0.70 / 0.75 视场则被误判成多渐晕 0.12，而且同一颗镜头两次跑出来还不一样。 */
+  /* 参考解的缓存：按「视场|波长」一格一格存（12-13）。原来只存最后一个 (视场, 波长)，多波长 MTF 的 coneHalf 逐个波长瞄完、
+     回到主波长时又得重解一遍主光线。参考解只由 (θ, λ) 决定，存几格都不改答案。sys._aimC 仍指向最近用的那格（tools/fasttrace.js 读它）。
+     成批瞄准（batchBind 的 prepRefs）解出来的参考解也写进这里，和逐条解的逐位相同。攒到 512 格清空一次（视场角二分会试很多个 θ）。 */
+  function aimRef(sys, thetaDeg, lambda) {
+    var key = thetaDeg + '|' + lambda, M = sys._aimM;
+    if (!M || sys._aimN > 512) { M = sys._aimM = {}; sys._aimN = 0; }
+    var C = M[key];
+    if (!C) { C = M[key] = { key: key, ok: false, tried: false }; sys._aimN++; }
+    sys._aimC = C;
+    return C;
+  }
   function aim(sys, thetaDeg, tx, ty, lambda) {
     var s = sys.stopIdx, m = Math.abs(sys.pupilMag) > 1e-9 ? sys.pupilMag : 1;
     var thCur = thetaDeg;                 // 只有超大视场的主光线延拓（chiefContinue）会临时改它
@@ -827,9 +939,7 @@ var OPT = (function () {
     // 迭代跑满还没到 TOLA 就返回 null —— 瞄不到的光线必须说瞄不到。
     var scl = Math.max(1, sys.sdStop || sys.epd / 2);
     var d = 1e-3 * Math.max(1, sys.epd / 2), TOL = 1e-12 * scl * scl, TOLA = 1e-8 * scl * scl;
-    var key = thetaDeg + '|' + lambda;
-    var C = sys._aimC;
-    if (!C || C.key !== key) C = sys._aimC = { key: key, ok: false, tried: false };
+    var C = aimRef(sys, thetaDeg, lambda);
 
     if (!C.tried) {                       // 该视场的参考解（主光线），只解一次
       C.tried = true;
@@ -958,6 +1068,571 @@ var OPT = (function () {
     };
   }
 
+  /* 一条光线追到像面（逐条），可同时带 apChk。= launch(sys, th, ex, ey, lam, false, ignoreAp) 的落点 / 末面交点 / 方向 / 光程，
+     另加 apMax / apIdx；追不通返回 null。成批追迹交回逐条时用它，Spot 的 spotRay 也是这一套算式。 */
+  function launchAp(sys, th, ex, ey, lam, ignoreAp, ap) {
+    var st = startRay(sys, th, ex, ey), r = traceRay(sys, st.P, st.D, lam, false, undefined, ignoreAp, ap);
+    if (!r.ok || Math.abs(r.D[2]) < 1e-12) return null;
+    var t = (sys.zImg - r.P[2]) / r.D[2], P = st.P, D = st.D;
+    return { x: r.P[0] + t * r.D[0], y: r.P[1] + t * r.D[1], P: r.P, D: r.D, apMax: r.apMax, apIdx: r.apIdx,
+             opl: r.opl + (st.opl0 || 0) + (st.pt || st.perp ? 0 : (D[0] * P[0] + D[1] * P[1])) };
+  }
+
+  /* ================= 成批追迹（12-13，作者要求提速）=================
+     来源：docs/fast_ray_trace_handoff.md（zoomcam 的 tools/fasttrace.js）。逐条追迹一条光线从头追到尾，每一面的除法 / 开方排成一条依赖链；
+     成批倒过来「外层按面、内层按光线」：同一面上各条光线互不相关，CPU 能把它们叠起来算，面参数只取一次，热路径上不分配对象。
+     每条光线的算术和逐条版（traceRay / leanStep）逐字相同，所以结果逐位相同。逐条版在某一面会「退回原写法」的光线（leanStep 返回 2、
+     非球面要扫描兜底…）整条交给逐条版重追 —— 逐条版就是定义，结果自然一样。
+     不走成批的：有衍射面的系统；视场 > 80°、有限物距且入瞳在物面之前（startRay 的特殊分支）的那个视场。
+     OPT._batch(false) 关掉成批（核对用，tools/batchcheck.js）：各接口退回逐条调用，结果必须逐位相同。 */
+  var BATCH = true, BLK = 4096;
+  var bCap = 0, bPX, bPY, bPZ, bDX, bDY, bDZ, bOPL, bST, bLI, bAPM, bAPI, bSX, bSY, bRF;
+  function bNeed(n) {
+    if (n <= bCap) return;
+    bCap = Math.max(1024, n + (n >> 1));
+    bPX = new Float64Array(bCap); bPY = new Float64Array(bCap); bPZ = new Float64Array(bCap);
+    bDX = new Float64Array(bCap); bDY = new Float64Array(bCap); bDZ = new Float64Array(bCap);
+    bOPL = new Float64Array(bCap); bST = new Int32Array(bCap); bLI = new Int32Array(bCap);
+    bAPM = new Float64Array(bCap); bAPI = new Int32Array(bCap); bSX = new Float64Array(bCap); bSY = new Float64Array(bCap);
+    bRF = new Array(bCap);
+  }
+  var bWNP = new Float64Array(16), bWMU = new Float64Array(16), bWM2 = new Float64Array(16);
+
+  /* 面表：每次成批调用现建一份（几十个面，微秒级），不缓存 —— 有的调用方会改了面再拿同一个 sys 重算 */
+  function bTable(sys, lams) {
+    var S = sys.surfaces, ns = S.length, nl = lams.length, i, l, m, tot = 0, tot2 = 0;
+    for (i = 0; i < ns; i++) { tot += S[i].asph.length; tot2 += S[i].aspo ? S[i].aspo.length : 0; }
+    var T = { ns: ns, nl: nl, lams: lams.slice(), bad: false,
+      C: new Float64Array(ns), K: new Float64Array(ns), SD: new Float64Array(ns), ZV: new Float64Array(ns),
+      MD: new Int32Array(ns), NA: new Int32Array(ns), NO: new Int32Array(ns), OA: new Int32Array(ns), OO: new Int32Array(ns),
+      AS: new Float64Array(tot), BS: new Float64Array(tot), AO: new Float64Array(tot2), NT: new Float64Array(nl * ns) };
+    var oa = 0, oo = 0;
+    for (i = 0; i < ns; i++) {
+      var s = S[i], A = s.asph, O = s.aspo;
+      if (s.doe) { T.bad = true; break; }
+      T.C[i] = s.R ? 1 / s.R : 0; T.K[i] = s.k; T.SD[i] = (s.sd === null || s.sd === undefined) ? NaN : s.sd; T.ZV[i] = sys.zVertex[i];
+      T.MD[i] = leanMode(s); T.NA[i] = A.length; T.OA[i] = oa; T.NO[i] = O ? O.length : 0; T.OO[i] = oo;
+      for (m = 0; m < A.length; m++) { T.AS[oa + m] = A[m]; T.BS[oa + m] = (2 * m + 4) * A[m]; }
+      for (m = 0; m < T.NO[i]; m++) T.AO[oo + m] = O[m];
+      oa += A.length; oo += T.NO[i];
+      for (l = 0; l < nl; l++) T.NT[l * ns + i] = nOf(s, lams[l]);
+    }
+    if (bWNP.length < nl) { bWNP = new Float64Array(nl); bWMU = new Float64Array(nl); bWM2 = new Float64Array(nl); }
+    return T;
+  }
+
+  /* 第 j0…j1−1 条光线（工作区里）从当前状态追过前 nEnd 个面。bST：0 = 通，1 = 追不通 / 挡住，2 = 交回逐条版。
+     AP（可空）= 逐面的「真实通光」半径，同 traceRay 的 apChk，记进 bAPM / bAPI。
+     算式：精简公式那几面逐字照 leanStep，原写法那一面（带奇次项的非球面）逐字照 traceRay / intersect / dsagdr / sagSlope */
+  function bTrace(T, j0, j1, nEnd, ignoreAp, AP) {
+    var ns = T.ns, nl = T.nl, C = T.C, K = T.K, SD = T.SD, ZV = T.ZV, MD = T.MD, NA = T.NA, NO = T.NO, OA = T.OA, OO = T.OO;
+    var AS = T.AS, BS = T.BS, AO = T.AO, NT = T.NT;
+    var i, j, l, li, mu, vx, vy, vz, tp, lx, ly, x, y, z, s2, r2, t, q;
+    for (i = 0; i < nEnd; i++) {
+      var c = C[i], k = K[i], zv = ZV[i], sd = SD[i], md = MD[i], chk = !ignoreAp && sd === sd;
+      var sdl = sd * 1.0000001, sdl2 = chk ? sdl * sdl : Number.MAX_VALUE, ac = AP ? AP[i] : 0;
+      for (l = 0; l < nl; l++) { var np = i ? NT[l * ns + i - 1] : 1, mm = np / NT[l * ns + i]; bWNP[l] = np; bWMU[l] = mm; bWM2[l] = mm * mm; }
+      if (md === 1) {                                          // 平面
+        for (j = j0; j < j1; j++) {
+          if (bST[j] !== 0) continue;
+          li = bLI[j]; mu = bWMU[li]; vx = bDX[j]; vy = bDY[j]; vz = bDZ[j];
+          tp = -(bPZ[j] - zv) / vz; x = bPX[j] + tp * vx; y = bPY[j] + tp * vy;
+          s2 = 1 - bWM2[li] * (1 - vz * vz);
+          if (!(vz >= 1e-9)) { bST[j] = 2; continue; }
+          r2 = x * x + y * y;
+          if (!(s2 >= 0) || r2 > sdl2) { bST[j] = 1; continue; }
+          if (ac) { q = Math.sqrt(r2) / ac; if (q > bAPM[j]) { bAPM[j] = q; bAPI[j] = i; } }
+          bOPL[j] += bWNP[li] * tp; bPX[j] = x; bPY[j] = y; bPZ[j] = zv;
+          bDX[j] = mu * vx; bDY[j] = mu * vy; bDZ[j] = Math.sqrt(s2);
+        }
+      } else if (md === 2) {                                   // 球面
+        for (j = j0; j < j1; j++) {
+          if (bST[j] !== 0) continue;
+          li = bLI[j]; mu = bWMU[li]; vx = bDX[j]; vy = bDY[j]; vz = bDZ[j];
+          tp = -(bPZ[j] - zv) / vz; lx = bPX[j] + tp * vx; ly = bPY[j] + tp * vy;
+          var h = c * (lx * lx + ly * ly), g = c * (lx * vx + ly * vy) - vz, dl = g * g - c * h;
+          var xi = Math.sqrt(dl);
+          t = h / (xi - g);
+          x = lx + t * vx; y = ly + t * vy; z = t * vz;
+          var nz = 1 - c * z;
+          s2 = 1 - bWM2[li] * (1 - dl);
+          if (!(vz >= WIDE_COS) || !(g < 0) || !(nz > 0)) { bST[j] = 2; continue; }
+          r2 = x * x + y * y;
+          if (!(dl >= 0) || !(s2 >= 0) || r2 > sdl2) { bST[j] = 1; continue; }
+          if (ac) { q = Math.sqrt(r2) / ac; if (q > bAPM[j]) { bAPM[j] = q; bAPI[j] = i; } }
+          var f = Math.sqrt(s2) - mu * xi, fc = f * c;
+          bOPL[j] += bWNP[li] * (tp + t); bPX[j] = x; bPY[j] = y; bPZ[j] = z + zv;
+          bDX[j] = mu * vx - fc * x; bDY[j] = mu * vy - fc * y; bDZ[j] = mu * vz + f * nz;
+        }
+      } else if (md === 3) {                                   // 偶次非球面 / 圆锥面
+        var k1 = 1 + k, k1c2 = k1 * c * c, na = NA[i], oa = OA[i];
+        for (j = j0; j < j1; j++) {
+          if (bST[j] !== 0) continue;
+          li = bLI[j]; mu = bWMU[li]; vx = bDX[j]; vy = bDY[j]; vz = bDZ[j];
+          tp = -(bPZ[j] - zv) / vz; lx = bPX[j] + tp * vx; ly = bPY[j] + tp * vy;
+          var h3 = c * (lx * lx + ly * ly), g3 = c * (lx * vx + ly * vy) - vz, dl3 = g3 * g3 - c * (vx * vx + vy * vy + k1 * vz * vz) * h3;
+          var e, f3;
+          t = h3 / (Math.sqrt(dl3) - g3);
+          for (var it = 0; ; it++) {
+            x = lx + t * vx; y = ly + t * vy; z = t * vz; r2 = x * x + y * y;
+            var ps = 0, pe = 0;
+            if (na) {
+              ps = AS[oa + na - 1]; pe = BS[oa + na - 1];
+              for (var m = na - 2; m >= 0; m--) { ps = ps * r2 + AS[oa + m]; pe = pe * r2 + BS[oa + m]; }
+            }
+            var sq = Math.sqrt(1 - k1c2 * r2), inv = 1 / (sq * (1 + sq));
+            e = c * ((1 + sq) * inv) + r2 * pe; f3 = z - (c * r2 * (sq * inv) + r2 * r2 * ps);
+            if (Math.abs(f3) < 1e-11 || it === NIT_A) break;
+            t -= f3 / (vz - e * (x * vx + y * vy));
+          }
+          if (!(vz >= WIDE_COS) || !(g3 < 0) || !(dl3 >= 0) || !(Math.abs(f3) < 1e-11)) { bST[j] = 2; continue; }
+          var ninv = 1 / Math.sqrt(e * e * r2 + 1), nx = -(e * x * ninv), ny = -(e * y * ninv);
+          var ci = vx * nx + vy * ny + vz * ninv;
+          s2 = 1 - bWM2[li] * (1 - ci * ci);
+          if (!(s2 >= 0) || r2 > sdl2) { bST[j] = 1; continue; }
+          if (ac) { q = Math.sqrt(r2) / ac; if (q > bAPM[j]) { bAPM[j] = q; bAPI[j] = i; } }
+          var ff = Math.sqrt(s2) - mu * ci;
+          bOPL[j] += bWNP[li] * (tp + t); bPX[j] = x; bPY[j] = y; bPZ[j] = z + zv;
+          bDX[j] = mu * vx + ff * nx; bDY[j] = mu * vy + ff * ny; bDZ[j] = mu * vz + ff * ninv;
+        }
+      } else {                                                 // 原写法（带奇次项的非球面）：逐字照 traceRay 的后半段
+        var na0 = NA[i], no0 = NO[i], oa0 = OA[i], oo0 = OO[i], hi0 = na0 !== 0 || no0 !== 0;
+        for (j = j0; j < j1; j++) {
+          if (bST[j] !== 0) continue;
+          var Dx = bDX[j], Dy = bDY[j], Dz = bDZ[j];
+          var px = bPX[j], py = bPY[j], lz = bPZ[j] - zv, tPre = 0;
+          if (lz !== 0 && Math.abs(Dz) >= 1e-9) { tPre = -lz / Dz; px += tPre * Dx; py += tPre * Dy; lz = 0; }
+          t = NaN;
+          if (c === 0) { if (Math.abs(Dz) >= 1e-14) t = -lz / Dz; }
+          else {
+            var qA = c * (Dx * Dx + Dy * Dy + (1 + k) * Dz * Dz);
+            var qB = 2 * (c * (px * Dx + py * Dy + (1 + k) * lz * Dz) - Dz);
+            var qC = c * (px * px + py * py + (1 + k) * lz * lz) - 2 * lz;
+            if (Math.abs(qA) < 1e-14) { if (Math.abs(qB) >= 1e-16) t = -qC / qB; }
+            else {
+              var disc = qB * qB - 4 * qA * qC;
+              if (disc >= 0) {
+                var sqd = Math.sqrt(disc), qq = -0.5 * (qB + (qB >= 0 ? sqd : -sqd));
+                var t1 = qq / qA, t2 = (Math.abs(qq) < 1e-300) ? t1 : qC / qq;
+                t = Math.abs(t1) < Math.abs(t2) ? t1 : t2;
+                if (t1 !== t2 && Dz < WIDE_COS) {
+                  var t0 = -tPre, tlo = Math.min(t1, t2), thi = Math.max(t1, t2), eps = 1e-9 * (1 + Math.abs(t0));
+                  if (tlo > t0 + eps && t !== tlo && 1 - (1 + k) * c * (lz + tlo * Dz) > 0 && 1 - (1 + k) * c * (lz + thi * Dz) > 0) t = tlo;
+                }
+              }
+            }
+          }
+          if (hi0) {                                           // 从圆锥解出发牛顿精修（同 intersect）；没有圆锥解 / 不收敛 → 交回逐条版
+            if (!isFinite(t)) { bST[j] = 2; continue; }
+            var ok = false;
+            for (var it0 = 0; it0 < 40; it0++) {
+              var xa = px + t * Dx, ya = py + t * Dy, za = lz + t * Dz, ra2 = xa * xa + ya * ya, ra = Math.sqrt(ra2);
+              var sg = 0, sl = 0, okS = true;
+              if (c !== 0) { var qs = 1 - (1 + k) * c * c * ra2; if (qs < 0) okS = false; else { var sqs = Math.sqrt(qs); sg = c * ra2 / (1 + sqs); sl = sqs > 0 ? c * ra / sqs : NaN; } }
+              if (!okS) break;
+              if (na0) { var p3 = ra2 * ra, p4 = ra2 * ra2; for (var m0 = 0; m0 < na0; m0++) { var a0 = AS[oa0 + m0]; if (a0) { sg += a0 * p4; sl += (4 + 2 * m0) * a0 * p3; } p3 *= ra2; p4 *= ra2; } }
+              if (no0) { var q0 = 1, q1 = ra; for (var m1 = 0; m1 < no0; m1++) { var o1 = AO[oo0 + m1]; if (o1) { sg += o1 * q1; sl += (m1 + 1) * o1 * q0; } q0 *= ra; q1 *= ra; } }
+              if (!isFinite(sg)) break;
+              var fa = za - sg;
+              if (Math.abs(fa) < 1e-11) { ok = true; break; }
+              var dsa = ra > 1e-12 ? sl : 0;
+              if (!isFinite(dsa)) break;
+              var drdt = ra > 1e-12 ? (xa * Dx + ya * Dy) / ra : 0, fp = Dz - dsa * drdt;
+              if (Math.abs(fp) < 1e-14) break;
+              t -= fa / fp;
+              if (!isFinite(t)) break;
+            }
+            if (!ok) { bST[j] = 2; continue; }
+          }
+          if (!isFinite(t)) { bST[j] = 1; continue; }
+          x = px + t * Dx; y = py + t * Dy; z = lz + t * Dz; r2 = x * x + y * y;
+          var r = Math.sqrt(r2);
+          if (chk && r > sd * 1.0000001) { bST[j] = 1; continue; }
+          if (ac) { q = r / ac; if (q > bAPM[j]) { bAPM[j] = q; bAPI[j] = i; } }
+          li = bLI[j];
+          var nPrev = i ? NT[li * ns + i - 1] : 1;
+          bOPL[j] += nPrev * (tPre + t);
+          bPX[j] = x; bPY[j] = y; bPZ[j] = z + zv;
+          var ds = 0;
+          if (r > 1e-12) {
+            if (hi0) {                                         // 同 dsagdr（注意它用 r·r，不是 x² + y²）
+              var rr = r * r;
+              if (c !== 0) { var qd = 1 - (1 + k) * c * c * rr; ds = qd <= 0 ? NaN : c * r / Math.sqrt(qd); }
+              if (ds === ds) {
+                if (na0) { var pp = rr * r; for (var m2 = 0; m2 < na0; m2++) { var a2 = AS[oa0 + m2]; if (a2) ds += (4 + 2 * m2) * a2 * pp; pp *= rr; } }
+                if (no0) { var qo = 1; for (var m3 = 0; m3 < no0; m3++) { var o3 = AO[oo0 + m3]; if (o3) ds += (m3 + 1) * o3 * qo; qo *= r; } }
+              }
+            } else if (c !== 0) { var rr2 = r * r, qd2 = 1 - (1 + k) * c * c * rr2; ds = qd2 <= 0 ? NaN : c * r / Math.sqrt(qd2); }
+          }
+          if (!isFinite(ds)) { bST[j] = 1; continue; }
+          var nxo = r > 1e-12 ? -ds * x / r : 0, nyo = r > 1e-12 ? -ds * y / r : 0, nzo = 1;
+          var nlo = Math.sqrt(nxo * nxo + nyo * nyo + 1); nxo /= nlo; nyo /= nlo; nzo /= nlo;
+          var nNext = NT[li * ns + i], muo = nPrev / nNext;
+          var cio = Dx * nxo + Dy * nyo + Dz * nzo, s2o = 1 - muo * muo * (1 - cio * cio);
+          if (s2o < 0) { bST[j] = 1; continue; }
+          var cto = Math.sqrt(s2o), fo = cto - muo * cio;
+          bDX[j] = muo * Dx + fo * nxo; bDY[j] = muo * Dy + fo * nyo; bDZ[j] = muo * Dz + fo * nzo;
+        }
+      }
+    }
+  }
+
+  /* 绑定一个系统和一组波长（µm，和传给逐条版的是同一个数）。返回：
+       launch(th, n, EX, EY, LI, ignoreAp, AP, O)  = n 次 launchAp(sys, th, EX[j], EY[j], lams[LI[j]], ignoreAp, AP)，O = batchOut(n)
+       pupil(th, lam, n, UA, UB, EX, EY, OKP)      = n 次 pupilXY(sys, th, UA[j], UB[j], lam)；OKP[j] = 0 即逐条版返回 null
+       setVig(opt)                                 = setVig(sys, opt) */
+  function batchOut(n) {
+    var f = function () { return new Float64Array(n); };
+    return { n: n, OK: new Uint8Array(n), X: f(), Y: f(), PX: f(), PY: f(), PZ: f(), DX: f(), DY: f(), DZ: f(), OPL: f(), APM: f(), API: new Int32Array(n) };
+  }
+  function batchBind(sys, lams) {
+    var T = bTable(sys, lams), ns = T.ns;
+    var finite = sys.zObj !== null && sys.zObj !== undefined, dzO = finite ? sys.zEP - sys.zObj : 0;
+    function lamIdx(lam) { for (var j = 0; j < T.lams.length; j++) if (T.lams[j] === lam) return j; return -1; }
+    /* 这个视场能不能走成批起点（startRay 的两个常规分支） */
+    function fieldOk(th) {
+      if (!BATCH || T.bad) return false;
+      var t = th * Math.PI / 180;
+      return finite ? (dzO > 0 && !(Math.cos(t) < WIDE_COS)) : !(Math.cos(t) < WIDE_COS);
+    }
+    /* 一个视场的起点常数（同 startRay）：有限物距 aux = 物高；无限远 s1 / c2 = sin / cos，aux = (zEP − zStart) / cos */
+    function fieldC(th) {
+      var t = th * Math.PI / 180, F = { th: th, s1: 0, c2: 0, aux: 0 };
+      if (finite) F.aux = -Math.tan(t) * dzO;
+      else { F.s1 = Math.sin(t); F.c2 = Math.cos(t); F.aux = (sys.zEP - sys.zStart) / F.c2; }
+      return F;
+    }
+    /* 起点写进工作区第 j0…j0+n−1 条：第 j 条取 (EX[eo+j], EY[eo+j])，视场 FA 或 bRF[j0+j]（FA 为空时） */
+    function start(FA, j0, n, EX, EY, eo) {
+      var j, q, F = FA;
+      if (finite) {
+        var zO = sys.zObj;
+        for (j = 0; j < n; j++) {
+          q = j0 + j; if (!FA) F = bRF[q];
+          var hO = F.aux, dx = EX[eo + j], dy = EY[eo + j] - hO, L2 = Math.sqrt(dx * dx + dy * dy + dzO * dzO);
+          bPX[q] = 0; bPY[q] = hO; bPZ[q] = zO; bDX[q] = dx / L2; bDY[q] = dy / L2; bDZ[q] = dzO / L2;
+          bOPL[q] = 0; bST[q] = 0; bAPM[q] = 0; bAPI[q] = -1;
+        }
+      } else {
+        var zs = sys.zStart;
+        for (j = 0; j < n; j++) {
+          q = j0 + j; if (!FA) F = bRF[q];
+          var L = F.aux;
+          bPX[q] = EX[eo + j] - 0 * L; bPY[q] = EY[eo + j] - F.s1 * L; bPZ[q] = zs; bDX[q] = 0; bDY[q] = F.s1; bDZ[q] = F.c2;
+          bOPL[q] = 0; bST[q] = 0; bAPM[q] = 0; bAPI[q] = -1;
+        }
+      }
+    }
+
+    function launch(th, n, EX, EY, LI, ignoreAp, AP, O) {
+      var j, apL = AP || null;
+      var one = function (j) {
+        var r = launchAp(sys, th, EX[j], EY[j], T.lams[LI[j]], ignoreAp, apL);
+        if (!r) { O.OK[j] = 0; return; }
+        O.OK[j] = 1; O.X[j] = r.x; O.Y[j] = r.y; O.PX[j] = r.P[0]; O.PY[j] = r.P[1]; O.PZ[j] = r.P[2];
+        O.DX[j] = r.D[0]; O.DY[j] = r.D[1]; O.DZ[j] = r.D[2]; O.OPL[j] = r.opl; O.APM[j] = r.apMax; O.API[j] = r.apIdx;
+      };
+      if (!fieldOk(th)) { for (j = 0; j < n; j++) one(j); return; }
+      var F = fieldC(th), zI = sys.zImg, AP2 = null;
+      if (apL) { AP2 = new Float64Array(ns); for (j = 0; j < ns; j++) AP2[j] = apL[j] || 0; }
+      for (var b0 = 0; b0 < n; b0 += BLK) {
+        var m = Math.min(BLK, n - b0);
+        bNeed(m);
+        start(F, 0, m, EX, EY, b0);
+        for (j = 0; j < m; j++) { bLI[j] = LI[b0 + j]; bSX[j] = bPX[j]; bSY[j] = bPY[j]; }
+        bTrace(T, 0, m, ns, ignoreAp, AP2);
+        for (j = 0; j < m; j++) {
+          var o = b0 + j;
+          if (bST[j] === 2) { one(o); continue; }
+          if (bST[j] !== 0 || Math.abs(bDZ[j]) < 1e-12) { O.OK[o] = 0; continue; }
+          var tt = (zI - bPZ[j]) / bDZ[j];
+          O.OK[o] = 1; O.X[o] = bPX[j] + tt * bDX[j]; O.Y[o] = bPY[j] + tt * bDY[j];
+          O.PX[o] = bPX[j]; O.PY[o] = bPY[j]; O.PZ[o] = bPZ[j]; O.DX[o] = bDX[j]; O.DY[o] = bDY[j]; O.DZ[o] = bDZ[j];
+          O.OPL[o] = bOPL[j] + 0 + (finite ? 0 : (0 * bSX[j] + F.s1 * bSY[j]));
+          O.APM[o] = bAPM[j]; O.API[o] = bAPI[j];
+        }
+      }
+    }
+
+    /* ---- 瞄准 ---- */
+    var aCap = 0, AX, AY, GX, GY, IDX, FDP, HX, HY, HL;
+    function aNeed(n) {
+      if (n <= aCap) return;
+      aCap = Math.max(256, n + (n >> 1));
+      AX = new Float64Array(aCap); AY = new Float64Array(aCap); GX = new Float64Array(aCap); GY = new Float64Array(aCap);
+      IDX = new Int32Array(aCap); FDP = new Int32Array(aCap);
+      HX = new Float64Array(3 * aCap); HY = new Float64Array(3 * aCap); HL = new Array(3 * aCap);
+    }
+    var scl = Math.max(1, sys.sdStop || sys.epd / 2), dA = 1e-3 * Math.max(1, sys.epd / 2);
+    var TOL = 1e-12 * scl * scl, TOLA = 1e-8 * scl * scl, nStop = sys.stopIdx + 1, sdS = sys.sdStop * 0.9995;
+    var mP = Math.abs(sys.pupilMag) > 1e-9 ? sys.pupilMag : 1;
+    /* 一个 (视场, 波长) 的参考解：W.C = 逐条版 aim 的那一格缓存（aimRef），W.F = 起点常数，W.li = 波长下标（这次绑定的表里） */
+    var FC = {}, WR = {};
+    function refOf(th, lam) {
+      var key = th + '|' + lam, W = WR[key];
+      if (!W) W = WR[key] = { th: th, lam: lam, C: null, F: FC[th] || (FC[th] = fieldC(th)), li: lamIdx(lam), pend: null };
+      W.C = aimRef(sys, th, lam);                              // 每次现取：逐条版攒满 512 格会清空重来
+      return W;
+    }
+    /* 参考主光线：同 aim 里的 newton(0, 0, null, 0, 0, true) —— 入瞳中心冷启动、每步差分雅可比（3 条追到光阑），存下最后一次的雅可比；
+       第 0 步就命中的（轴上）不存。各 (视场, 波长) 并排迭代，每步一次成批追迹。成批解不出来的（追不通、不收敛、视场 > 80°、
+       波长不在表里）交给逐条版 aim：它会照自己的流程（冷启动 → 扫描种子 / 延拓）从头解。只有解出来才写进缓存，所以缓存里的永远和逐条版一样。 */
+    function prepRefs(ths, lamList) {
+      if (!sys.aiming) return;
+      var act = [], todo = [], i, k, q;
+      for (i = 0; i < lamList.length; i++) for (k = 0; k < ths.length; k++) {
+        var W0 = refOf(ths[k], lamList[i]);
+        if (W0.C.tried || W0.pend) continue;
+        if (W0.li < 0 || !fieldOk(W0.th)) { aim(sys, W0.th, 0, 0, W0.lam); continue; }
+        W0.pend = { X: 0, Y: 0, fail: false, ok: false, ex: 0, ey: 0, a: 0, b: 0, c: 0, e: 0, det: undefined };
+        act.push(W0); todo.push(W0);
+      }
+      for (k = 0; k < 14 && act.length; k++) {
+        var na = act.length, m = 3 * na;
+        bNeed(m); aNeed(m);
+        for (q = 0; q < na; q++) {
+          var R = act[q], W = R.pend;
+          HX[q] = W.X; HY[q] = W.Y; HX[na + q] = W.X + dA; HY[na + q] = W.Y; HX[2 * na + q] = W.X; HY[2 * na + q] = W.Y + dA;
+          bRF[q] = bRF[na + q] = bRF[2 * na + q] = R.F; bLI[q] = bLI[na + q] = bLI[2 * na + q] = R.li;
+        }
+        start(null, 0, m, HX, HY, 0);
+        bTrace(T, 0, m, nStop, true, null);
+        var nx = [];
+        for (q = 0; q < na; q++) {
+          var Rq = act[q], Wq = Rq.pend;
+          if (bST[q] !== 0) { Wq.fail = true; continue; }
+          var r0 = bPX[q], r1 = bPY[q], gx = r0 - 0, gy = r1 - 0;
+          if (gx * gx + gy * gy < TOL) { Wq.ex = Wq.X; Wq.ey = Wq.Y; Wq.ok = true; continue; }
+          if (bST[na + q] !== 0 || bST[2 * na + q] !== 0) { Wq.fail = true; continue; }
+          var a = (bPX[na + q] - r0) / dA, b = (bPX[2 * na + q] - r0) / dA, c = (bPY[na + q] - r1) / dA, e = (bPY[2 * na + q] - r1) / dA, det = a * e - b * c;
+          if (Math.abs(det) < 1e-14) { Wq.fail = true; continue; }
+          Wq.a = a; Wq.b = b; Wq.c = c; Wq.e = e; Wq.det = det;
+          var dx = (-gx * e + b * gy) / det, dy = (-a * gy + c * gx) / det;
+          Wq.X += dx; Wq.Y += dy;
+          if (dx * dx + dy * dy < 1e-16) { if (gx * gx + gy * gy < TOLA) { Wq.ex = Wq.X; Wq.ey = Wq.Y; Wq.ok = true; } else Wq.fail = true; continue; }
+          nx.push(Rq);
+        }
+        act = nx;
+      }
+      for (q = 0; q < todo.length; q++) {
+        var Wo = todo[q], Wt = Wo.pend, Cq = aimRef(sys, Wo.th, Wo.lam);
+        Wo.pend = null; Wo.C = Cq;
+        if (Wt.ok) {
+          Cq.tried = true; Cq.ok = true; Cq.ex = Wt.ex; Cq.ey = Wt.ey;
+          if (Wt.det !== undefined) { Cq.a = Wt.a; Cq.b = Wt.b; Cq.c = Wt.c; Cq.e = Wt.e; Cq.det = Wt.det; }
+        } else { aim(sys, Wo.th, 0, 0, Wo.lam); Wo.C = aimRef(sys, Wo.th, Wo.lam); }
+      }
+    }
+    /* = n 次 pupilXY(sys, RF[j].th, UA[j], UB[j], λ)，RF[j] = 那条光线的参考解（refOf）。算法同 aim：从「参考解 + J⁻¹·目标偏移」出发，
+       有参考雅可比的前 4 步沿用它（每步 1 条追到光阑），之后每步差分（3 条）；没有参考雅可比的（轴上）从 目标 / 瞳放大率 出发、每步差分。
+       任何一步追不通 / 雅可比奇异 / 14 步没收敛 / 步长收敛了但没到目标，那条交回逐条版（它会再冷启动一次）。 */
+    function pupilM(n, RF, UA, UB, EX, EY, OKP) {
+      var j, q, k;
+      if (!sys.aiming) { var rr = sys.epd / 2 * 0.9995; for (j = 0; j < n; j++) { EX[j] = UA[j] * rr; EY[j] = UB[j] * rr; OKP[j] = 1; } return; }
+      var one = function (j) {
+        var W = RF[j], p = pupilXY(sys, W.th, UA[j], UB[j], W.lam);
+        if (p) { EX[j] = p.ex; EY[j] = p.ey; OKP[j] = 1; } else OKP[j] = 0;
+      };
+      aNeed(n);
+      var na = 0;
+      for (j = 0; j < n; j++) {
+        var W = RF[j], R = W.C;
+        if (!R.ok || W.li < 0 || !fieldOk(W.th)) { OKP[j] = 3; continue; }
+        var tx = UA[j] * sdS, ty = UB[j] * sdS; GX[j] = tx; GY[j] = ty;
+        if (R.det) { AX[j] = R.ex + (R.e * tx - R.b * ty) / R.det; AY[j] = R.ey + (R.a * ty - R.c * tx) / R.det; }
+        else { AX[j] = tx / mP; AY[j] = ty / mP; }
+        OKP[j] = 2; IDX[na++] = j;
+      }
+      for (k = 0; k < 14 && na > 0; k++) {
+        var m = na;
+        bNeed(3 * na);
+        for (q = 0; q < na; q++) {
+          j = IDX[q]; var Wj = RF[j];
+          HX[q] = AX[j]; HY[q] = AY[j]; bRF[q] = Wj.F; bLI[q] = Wj.li;
+          if (Wj.C.det && k < 4) FDP[q] = -1;
+          else {
+            FDP[q] = m;
+            HX[m] = AX[j] + dA; HY[m] = AY[j]; bRF[m] = Wj.F; bLI[m] = Wj.li;
+            HX[m + 1] = AX[j]; HY[m + 1] = AY[j] + dA; bRF[m + 1] = Wj.F; bLI[m + 1] = Wj.li;
+            m += 2;
+          }
+        }
+        start(null, 0, m, HX, HY, 0);
+        bTrace(T, 0, m, nStop, true, null);
+        var nn = 0;
+        for (q = 0; q < na; q++) {
+          j = IDX[q]; var Rk = RF[j].C;
+          if (bST[q] !== 0) { OKP[j] = 3; continue; }
+          var r0 = bPX[q], r1 = bPY[q], gx = r0 - GX[j], gy = r1 - GY[j];
+          if (gx * gx + gy * gy < TOL) { OKP[j] = 1; continue; }
+          var ja = Rk.a, jb = Rk.b, jc = Rk.c, je = Rk.e, jd = Rk.det, p = FDP[q];
+          if (p >= 0) {
+            if (bST[p] !== 0 || bST[p + 1] !== 0) { OKP[j] = 3; continue; }
+            ja = (bPX[p] - r0) / dA; jb = (bPX[p + 1] - r0) / dA; jc = (bPY[p] - r1) / dA; je = (bPY[p + 1] - r1) / dA;
+            jd = ja * je - jb * jc; if (Math.abs(jd) < 1e-14) { OKP[j] = 3; continue; }
+          }
+          var dx = (-gx * je + jb * gy) / jd, dy = (-ja * gy + jc * gx) / jd;
+          AX[j] += dx; AY[j] += dy;
+          if (dx * dx + dy * dy < 1e-16) { OKP[j] = (gx * gx + gy * gy < TOLA) ? 1 : 3; continue; }
+          IDX[nn++] = j;
+        }
+        na = nn;
+      }
+      for (q = 0; q < na; q++) OKP[IDX[q]] = 3;
+      for (j = 0; j < n; j++) { if (OKP[j] === 1) { EX[j] = AX[j]; EY[j] = AY[j]; } else one(j); }
+    }
+    function pupil(th, lam, n, UA, UB, EX, EY, OKP) {
+      if (!sys.aiming) { pupilM(n, null, UA, UB, EX, EY, OKP); return; }
+      var W = refOf(th, lam), RF = new Array(n);
+      if (!W.C.tried) prepRefs([th], [lam]);
+      for (var j = 0; j < n; j++) RF[j] = W;
+      pupilM(n, RF, UA, UB, EX, EY, OKP);
+    }
+
+    /* ---- 渐晕求解（= setVig）----
+       每个视场先子午（x = 0）、再在子午瞳中心那一行量弧矢；每条轴：试探点找一个通得过的种子，上下两条边缘各用带保护的假位法推到刚好通过 ——
+       判据、迭代式、收敛条件逐字照 setVig。余量函数只跟 (视场, 瞳坐标) 有关、和先算哪条无关，所以各视场、各边缘并排走：
+       每一轮把所有待算的点收成一批（一次成批瞄准 + 一次成批追迹）。 */
+    var PROBE = [0, 0.2, -0.2, 0.45, -0.45, 0.7, -0.7, 0.9, -0.9], TOLAP = 1.0000001;
+    function edgeNew(dir) { return { dir: dir, stage: 0, q: dir, a: 0, fa: 0, b: 0, fb: null, side: 0, k: 0, lim: -1, done: false, val: 0 }; }
+    function edgeNext(E) {                                     // setVig 里 edge 的循环条件 + 下一个试探点
+      if (!(E.k < 30 && Math.abs(E.b - E.a) > 1e-9)) { E.val = E.a; E.done = true; return; }
+      var a = E.a, b = E.b, fa = E.fa, fb = E.fb, c;
+      if (fb !== null && fb > 0 && fa < 0) {
+        c = (a * fb - b * fa) / (fb - fa);
+        var lo2 = Math.min(a, b), hi2 = Math.max(a, b), w = hi2 - lo2;
+        if (!(c > lo2 + 0.01 * w && c < hi2 - 0.01 * w)) c = 0.5 * (a + b);
+      } else c = 0.5 * (a + b);
+      E.q = c;
+    }
+    function edgeFeed(E, mc, seed, seedM) {
+      if (E.stage === 0) {                                     // 第一问：满瞳那一点
+        if (mc !== null && mc.m <= 0) { E.val = E.dir; E.done = true; return; }
+        E.a = seed; E.fa = seedM; E.b = E.dir; E.fb = (mc === null) ? null : mc.m;
+        if (mc !== null && mc.lim >= 0) E.lim = mc.lim;
+        E.side = 0; E.k = 0; E.stage = 1; edgeNext(E); return;
+      }
+      var c = E.q;
+      if (mc === null || mc.m > 0) {
+        E.b = c; E.fb = (mc === null) ? null : mc.m;
+        if (mc !== null && mc.lim >= 0) E.lim = mc.lim;
+        if (E.side === -1 && E.fa !== null) E.fa *= 0.5;
+        E.side = -1;
+      } else {
+        E.a = c; E.fa = mc.m;
+        if (E.side === 1 && E.fb !== null) E.fb *= 0.5;
+        E.side = 1;
+      }
+      E.k++; edgeNext(E);
+    }
+    /* 一条轴的状态机（同 setVig 的 span）：req() 给出这一轮要算的瞳坐标 [ux, uy, …]，feed(结果) 吃回同样个数的 {m, lim} | null */
+    function SpanTask(k, X, o0) { this.k = k; this.X = X; this.o0 = o0; this.pj = 0; this.seed = null; this.seedM = null; this.E = null; this.done = false; this.val = null; this.who = null; }
+    SpanTask.prototype.req = function () {
+      var o0 = this.o0, X = this.X, out = [];
+      if (!this.E) { var u = PROBE[this.pj]; return X ? [u, o0] : [o0, u]; }
+      this.who = [];
+      for (var i = 0; i < 2; i++) if (!this.E[i].done) { if (X) out.push(this.E[i].q, o0); else out.push(o0, this.E[i].q); this.who.push(this.E[i]); }
+      return out;
+    };
+    SpanTask.prototype.feed = function (res) {
+      if (!this.E) {
+        var mm = res[0];
+        if (mm !== null && mm.m <= 0) { this.seed = PROBE[this.pj]; this.seedM = mm.m; this.E = [edgeNew(1), edgeNew(-1)]; }
+        else if (++this.pj >= PROBE.length) { this.done = true; this.val = null; return; }
+      } else for (var i = 0; i < this.who.length; i++) edgeFeed(this.who[i], res[i], this.seed, this.seedM);
+      if (this.E && this.E[0].done && this.E[1].done) {
+        var E = this.E;
+        this.done = true;
+        this.val = { lo: E[1].val, hi: E[0].val, limHi: E[0].lim, limLo: E[1].lim, lim: E[0].lim >= 0 ? E[0].lim : E[1].lim };
+      }
+    };
+    function setVigB(opt) {
+      var S = sys.surfaces, lam = opt.lambdas[opt.primary || 0].nm / 1000, li = lamIdx(lam);
+      var sdAp = (opt.sdAp && opt.sdAp.length === S.length) ? opt.sdAp : null, stopI = sys.stopIdx, ap = [], nAp = 0, i, k;
+      for (i = 0; i < S.length; i++) { var a = (i === stopI) ? 0 : (S[i].sd || (sdAp && sdAp[i]) || 0); ap.push(a || 0); if (a) nAp++; }
+      if (!nAp) return null;
+      if (!BATCH || li < 0 || T.bad) return setVigScalar(sys, opt);
+      var AP2 = new Float64Array(ns); for (i = 0; i < ns; i++) AP2[i] = ap[i];
+      var ths = opt.vigFields || [], nF = ths.length, spY = [], spX = [], kern = [], bt = [];
+      for (k = 0; k < nF; k++) {
+        spY.push(null); spX.push(null); kern.push(null);
+        if (fieldOk(ths[k])) bt.push(ths[k]);
+        else kern[k] = setVigScalar(sys, Object.assign({}, opt, { vigFields: [ths[k]] }));
+      }
+      prepRefs(bt, [lam]);
+      var live = [];
+      for (k = 0; k < nF; k++) if (!kern[k]) live.push(new SpanTask(k, false, 0));
+      while (live.length) {
+        var reqs = [], n = 0, t;
+        for (t = 0; t < live.length; t++) { reqs.push(live[t].req()); n += reqs[t].length >> 1; }
+        var UX = new Float64Array(n), UY = new Float64Array(n), RF = new Array(n), p = 0;
+        for (t = 0; t < live.length; t++) {
+          var Ck = refOf(ths[live[t].k], lam);
+          for (i = 0; i < reqs[t].length; i += 2) { UX[p] = reqs[t][i]; UY[p] = reqs[t][i + 1]; RF[p] = Ck; p++; }
+        }
+        var MR = marginM(n, RF, UX, UY, AP2, ap);
+        var nxt = []; p = 0;
+        for (t = 0; t < live.length; t++) {
+          var tk = live[t], cnt = reqs[t].length >> 1, res = [];
+          for (i = 0; i < cnt; i++) { res.push(MR[p]); p++; }
+          tk.feed(res);
+          if (!tk.done) { nxt.push(tk); continue; }
+          if (!tk.X) { spY[tk.k] = tk.val; nxt.push(new SpanTask(tk.k, true, tk.val ? (tk.val.lo + tk.val.hi) / 2 : 0)); }
+          else spX[tk.k] = tk.val;
+        }
+        live = nxt;
+      }
+      var out = { th: [], vuy: [], vly: [], vux: [], vlx: [], lim: [], lims: [], nAp: nAp, dark: 0 };
+      var clamp01 = function (v) { return Math.max(0, Math.min(1.999, v)); };
+      for (k = 0; k < nF; k++) {
+        if (kern[k]) {
+          var o = kern[k];
+          out.th.push(o.th[0]); out.vuy.push(o.vuy[0]); out.vly.push(o.vly[0]); out.vux.push(o.vux[0]); out.vlx.push(o.vlx[0]); out.lim.push(o.lim[0]);
+          for (i = 0; i < o.lims.length; i++) out.lims.push(o.lims[i]);
+          out.dark += o.dark; continue;
+        }
+        var sy = spY[k], sx = spX[k];
+        out.th.push(ths[k]);
+        if (!sy) { out.vuy.push(1); out.vly.push(1); out.dark++; out.lim.push(-1); }
+        else { out.vuy.push(clamp01(1 - sy.hi)); out.vly.push(clamp01(1 + sy.lo)); out.lim.push(sy.lim); }
+        if (!sx) { out.vux.push(1); out.vlx.push(1); }
+        else { out.vux.push(clamp01(1 - sx.hi)); out.vlx.push(clamp01(1 + sx.lo)); }
+        [sy, sx].forEach(function (sp) {
+          if (!sp) return;
+          if (sp.limHi >= 0) out.lims.push(sp.limHi);
+          if (sp.limLo >= 0) out.lims.push(sp.limLo);
+        });
+      }
+      return out;
+    }
+    /* 口径余量（同 setVig 的 marginAt）：n 个 (视场 RF[j], 瞳坐标) 各一条，返回 [{m, lim} | null …] */
+    function marginM(n, RF, UX, UY, AP2, ap) {
+      var EX = new Float64Array(n), EY = new Float64Array(n), OKP = new Uint8Array(n), out = new Array(n), j, q, m = 0;
+      pupilM(n, RF, UX, UY, EX, EY, OKP);
+      var idx = new Int32Array(n);
+      for (j = 0; j < n; j++) { out[j] = null; if (OKP[j] === 1) idx[m++] = j; }
+      var one = function (j) {
+        var W = RF[j], st = startRay(sys, W.th, EX[j], EY[j]), r = traceRay(sys, st.P, st.D, W.lam, false, undefined, true, ap);
+        out[j] = r.ok ? { m: r.apMax - TOLAP, lim: r.apIdx } : null;
+      };
+      for (var b0 = 0; b0 < m; b0 += BLK) {
+        var mb = Math.min(BLK, m - b0);
+        bNeed(mb);
+        var XX = new Float64Array(mb), YY = new Float64Array(mb);
+        for (q = 0; q < mb; q++) { j = idx[b0 + q]; XX[q] = EX[j]; YY[q] = EY[j]; bRF[q] = RF[j].F; bLI[q] = RF[j].li; }
+        start(null, 0, mb, XX, YY, 0);
+        bTrace(T, 0, mb, ns, true, AP2);
+        for (q = 0; q < mb; q++) {
+          j = idx[b0 + q];
+          if (bST[q] === 2) { one(j); continue; }
+          out[j] = bST[q] === 0 ? { m: bAPM[q] - TOLAP, lim: bAPI[q] } : null;
+        }
+      }
+      return out;
+    }
+    return { launch: launch, pupil: pupil, setVig: setVigB, fieldOk: fieldOk, prepRefs: prepRefs };
+  }
+
   /* ---------- 瞳面采样：正方网格裁圆（等面积） ---------- */
   function pupilGrid(nGrid) {
     var pts = [], step = 2 / nGrid;
@@ -1018,7 +1693,8 @@ var OPT = (function () {
      查不到（用了表外的波长）就抛错，app.js 退回主线程单线程算，不会悄悄算错。 */
   function sysPack(sys, opt) {
     var lams = opt.lambdas.map(function (w) { return w.nm / 1000; }), out = {};
-    Object.keys(sys).forEach(function (k) { if (k !== 'surfaces' && k !== '_aimC') out[k] = sys[k]; });
+    // 下划线开头的都是缓存（瞄准参考解 _aimM / _aimN / _aimC），不带
+    Object.keys(sys).forEach(function (k) { if (k !== 'surfaces' && k.charAt(0) !== '_') out[k] = sys[k]; });
     out.surfaces = sys.surfaces.map(function (s) {
       var o = {};
       Object.keys(s).forEach(function (k) { if (k !== 'n' && k !== '_nk' && k !== '_nv') o[k] = s[k]; });
@@ -1047,7 +1723,10 @@ var OPT = (function () {
     var useAim = sys.aiming, hs = useAim ? sys.surfaces[sys.stopIdx].sd : 0;
     var lam0 = wl[opt.primary || 0].nm / 1000;
     var out = [], rayCount = 0;
+    // 成批追迹（12-13）：瞳面网格的瞄准和各波长的追迹一个视场一批，和逐条调用 pupilXY / launch 逐位相同
+    var lamsU = wl.map(function (w) { return w.nm / 1000; }), BB = batchBind(sys, lamsU);
 
+    if (diff) BB.prepRefs(fields, lamsU);           // 各视场 × 各波长的参考主光线一次成批解完（coneHalf 每个波长都要瞄）
     for (var fi = 0; fi < nF; fi++) {
       var th = fields[fi];
       // 等效椭圆瞳（衍射模式用；几何模式仍在整圆上取样、被挡的光线直接丢弃）
@@ -1086,13 +1765,16 @@ var OPT = (function () {
         var pr = [[0, 0]];
         for (var pa = 0; pa < 16; pa++)
           pr.push([Math.cos(2 * Math.PI * pa / 16), Math.sin(2 * Math.PI * pa / 16)]);
-        for (var pi = 0; pi < pr.length; pi++) {
-          var qq = pupilXY(sys, thd, sp.cx + sp.ax * pr[pi][0], sp.cy + sp.ay * pr[pi][1], lamUm);
-          if (!qq) continue;
-          var rr2 = launch(sys, thd, qq.ex, qq.ey, lamUm, false, true);
-          if (!rr2.ok) continue;
+        var np = pr.length, CU = new Float64Array(np), CV = new Float64Array(np), CX = new Float64Array(np), CY = new Float64Array(np), CK = new Uint8Array(np);
+        for (var pi = 0; pi < np; pi++) { CU[pi] = sp.cx + sp.ax * pr[pi][0]; CV[pi] = sp.cy + sp.ay * pr[pi][1]; }
+        BB.pupil(thd, lamUm, np, CU, CV, CX, CY, CK);
+        var CL = new Int32Array(np), CO = batchOut(np), lic = lamsU.indexOf(lamUm);
+        for (pi = 0; pi < np; pi++) CL[pi] = lic;
+        BB.launch(thd, np, CX, CY, CL, true, null, CO);
+        for (pi = 0; pi < np; pi++) {
+          if (!CK[pi] || !CO.OK[pi]) continue;
           ok++;
-          var pp = rr2.D[0] / lmm2, qv = rr2.D[1] / lmm2;
+          var pp = CO.DX[pi] / lmm2, qv = CO.DY[pi] / lmm2;
           if (pp < p0) p0 = pp; if (pp > p1) p1 = pp;
           if (qv < q0) q0 = qv; if (qv > q1) q1 = qv;
         }
@@ -1128,23 +1810,33 @@ var OPT = (function () {
         return { w: new Float64Array(NN * NN), ok: new Uint8Array(NN * NN), R: [], idx: [], inP: [] };
       }) : null;
 
-      for (var g = 0; g < gridF.length; g++) {
+      // 先把整张网格成批瞄准（主波长），再把通的瞳点 × 各波长成批追到像面；下面按「网格点、再波长」的原顺序取结果
+      var ng = gridF.length, nl = wl.length, GU = new Float64Array(ng), GV = new Float64Array(ng);
+      var GX = new Float64Array(ng), GY = new Float64Array(ng), GK = new Uint8Array(ng);
+      for (var g = 0; g < ng; g++) {
+        GU[g] = diff ? ax * G * gridF[g][0] : gridF[g][0];
+        GV[g] = diff ? cy + ay * G * gridF[g][1] : gridF[g][1];
+      }
+      BB.pupil(th, lam0, ng, GU, GV, GX, GY, GK);
+      var nR = 0;
+      for (g = 0; g < ng; g++) if (GK[g]) nR += nl;
+      var RX = new Float64Array(nR), RY = new Float64Array(nR), RL = new Int32Array(nR), RO = batchOut(nR), k0 = 0;
+      for (g = 0; g < ng; g++) if (GK[g]) for (var l0 = 0; l0 < nl; l0++) { RX[k0] = GX[g]; RY[k0] = GY[g]; RL[k0] = l0; k0++; }
+      BB.launch(th, nR, RX, RY, RL, diff, null, RO);
+      k0 = 0;
+      for (g = 0; g < ng; g++) {
         var gu = gridF[g][0], gv = gridF[g][1];
         var inP = !diff || (gu * gu + gv * gv) <= rIn + 1e-12;
-        var pu = diff ? ax * G * gu : gu;
-        var pv = diff ? cy + ay * G * gv : gv;
-        var q = pupilXY(sys, th, pu, pv, lam0);
         if (inP) { nTraced += wl.length; }
         rayCount += wl.length;
-        if (!q) continue;
-        for (var li = 0; li < wl.length; li++) {
-          var r = launch(sys, th, q.ex, q.ey, wl[li].nm / 1000, false, diff);
-          if (!r.ok) continue;
-          if (diff) { store[li].R.push(r); store[li].idx.push(gridF[g][2]); store[li].inP.push(inP ? 1 : 0); }
+        if (!GK[g]) continue;
+        for (var li = 0; li < wl.length; li++, k0++) {
+          if (!RO.OK[k0]) continue;
+          if (diff) { store[li].R.push(k0); store[li].idx.push(gridF[g][2]); store[li].inP.push(inP ? 1 : 0); }
           if (!inP) continue;                       // 外圈只供波前插值，不进光斑
-          var w = wl[li].w;
-          nHit++; xs.push(r.x); ys.push(r.y); ws.push(w);
-          sumW += w; cx += w * r.x; cyc += w * r.y;
+          var w = wl[li].w, rx = RO.X[k0], ry = RO.Y[k0];
+          nHit++; xs.push(rx); ys.push(ry); ws.push(w);
+          sumW += w; cx += w * rx; cyc += w * ry;
         }
       }
       // 主光线像高（过光阑中心那条）——CODE V 的 YRI / Zemax 的 real image height 就是它。
@@ -1183,9 +1875,9 @@ var OPT = (function () {
         for (var li2 = 0; li2 < wl.length; li2++) {
           var St = store[li2], base = null;
           for (var t2 = 0; t2 < St.idx.length; t2++) {
-            var rr = St.R[t2], tR = (zRef - rr.P[2]) / rr.D[2];
-            var ddx = cx - (rr.P[0] + tR * rr.D[0]), ddy = cyc - (rr.P[1] + tR * rr.D[1]), ddz = Rref;
-            var opd = rr.opl + tR + sgnR * Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+            var rk = St.R[t2], tR = (zRef - RO.PZ[rk]) / RO.DZ[rk];
+            var ddx = cx - (RO.PX[rk] + tR * RO.DX[rk]), ddy = cyc - (RO.PY[rk] + tR * RO.DY[rk]), ddz = Rref;
+            var opd = RO.OPL[rk] + tR + sgnR * Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
             if (base === null) base = opd;
             St.w[St.idx[t2]] = opd - base; St.ok[St.idx[t2]] = 1;
           }
@@ -1327,7 +2019,12 @@ var OPT = (function () {
 
      lim[] 记下每个视场子午方向上、把光线挡住的那个面（0 基），用来告诉用户是谁在限制。
      ------------------------------------------------------------------ */
+  /* 成批版（batchBind 的 setVig，逐位相同）；关掉成批、或系统 / 视场不走成批时就是下面的逐条版 */
   function setVig(sys, opt) {
+    if (!BATCH) return setVigScalar(sys, opt);
+    return batchBind(sys, [opt.lambdas[opt.primary || 0].nm / 1000]).setVig(opt);
+  }
+  function setVigScalar(sys, opt) {
     var S = sys.surfaces, lam = opt.lambdas[opt.primary || 0].nm / 1000;
     var sdAp = (opt.sdAp && opt.sdAp.length === S.length) ? opt.sdAp : null;
     var stopI = sys.stopIdx, ap = [], nAp = 0, i;
@@ -1447,6 +2144,41 @@ var OPT = (function () {
     return Math.abs(r2.P[1] + t * r2.D[1]);
   }
 
+  /* ---------- 视场角的二元牛顿（12-13，作者要求提速；来源 docs/fast_ray_trace_handoff.md §2.5c）----------
+     下面的 angleForHeight 对视场角二分 30 多次，每次试探都重新把主光线瞄到光阑中心（冷启动牛顿、每步 3 条差分），再追到像面量像高。
+     这里把两个条件并成一个方程组：未知量 (视场角 θ, 入瞳点 y)，方程「光阑面落点 y = 0」「像面落点 = ±目标像高」，
+     每步 3 条全程光线（本身、θ + 1e-3°、y + d）差分出 2×2 雅可比，5 步左右收敛（容差：光阑落点 1e-10 × 光阑半径，像高 1e-10 mm，
+     比二分那边紧——二分停在像高差 1e-9 mm，而它的主光线只瞄到 1e-6 × 光阑半径）。
+     保守处理，下面这些都返回 NaN、由调用方照旧二分：初值 ≥ 75°、有限物距而入瞳在物面之前、任一条追不通、
+     沿主光线像高不随 θ 增加（过了峰的下坡）、雅可比奇异、θ 跑出 (0, 79°)、12 步没到容差。每步 θ 最多动 2°（同二分往上找的步长上限）。 */
+  var ANGN = true;
+  function angleNewton(sys, h, lam, th0) {
+    var finite = sys.zObj !== null && sys.zObj !== undefined;
+    if (!(th0 < 75) || (finite && !(sys.zEP - sys.zObj > 0))) return NaN;
+    var scl = Math.max(1, sys.sdStop || sys.epd / 2), d = 1e-3 * Math.max(1, sys.epd / 2), dT = 1e-3, TOLS = 1e-10 * scl, TOLH = 1e-10;
+    var si = sys.stopIdx, th = th0, y = 0, sg = 0;
+    var one = function (t, yy) {                  // [光阑面落点 y, 像面落点 y]
+      var st = startRay(sys, t, 0, yy), r = traceRay(sys, st.P, st.D, lam, true, undefined, true);
+      if (!r.ok || Math.abs(r.D[2]) < 1e-12 || !r.pts[si + 1]) return null;
+      return [r.pts[si + 1][1], r.P[1] + (sys.zImg - r.P[2]) / r.D[2] * r.D[1]];
+    };
+    for (var it = 0; it < 12; it++) {
+      var A = one(th, y), B = one(th + dT, y), Cc = one(th, y + d);
+      if (!A || !B || !Cc) return NaN;
+      if (it === 0) sg = A[1] < 0 ? -1 : 1;
+      var g1 = A[0], g2 = sg * A[1] - h;
+      var j11 = (B[0] - A[0]) / dT, j12 = (Cc[0] - A[0]) / d, j21 = sg * (B[1] - A[1]) / dT, j22 = sg * (Cc[1] - A[1]) / d;
+      var det = j11 * j22 - j12 * j21;
+      if (!(Math.abs(det) > 1e-14) || !(Math.abs(j12) > 1e-14) || !((j21 - j22 * j11 / j12) > 0)) return NaN;
+      if (Math.abs(g1) <= TOLS && Math.abs(g2) <= TOLH) return th;
+      var dth = (-g1 * j22 + j12 * g2) / det, dy = (-j11 * g2 + j21 * g1) / det;
+      if (Math.abs(dth) > 2) { var f = 2 / Math.abs(dth); dth *= f; dy *= f; }
+      th += dth; y += dy;
+      if (!(th > 1e-6 && th < 79)) return NaN;
+    }
+    return NaN;
+  }
+
   /* ---------- 由「实像高」反解视场角（CODE V 的 YRI 定义）---------- */
   function angleForHeight(sys, hTarget, lam) {
     if (!(Math.abs(hTarget) > 1e-12)) return 0;
@@ -1460,6 +2192,7 @@ var OPT = (function () {
     else th0 = Math.atan(hTarget / (Math.abs(sys.efl) || 50)) * 180 / Math.PI;
     if (!isFinite(th0) || th0 <= 0) th0 = 1;
     th0 = Math.min(th0, 80);
+    if (ANGN) { var tn = angleNewton(sys, hTarget, lam, th0); if (tn === tn) return tn; }   // 先试二元牛顿，解不出来再二分
 
     // 先把目标夹住再二分：二分不会像牛顿那样飞掉。
     // 注意大角度上主光线会追不通（返回 null），往上找的时候得能缩回来，
@@ -1595,7 +2328,8 @@ var OPT = (function () {
   function rayFan(sys, opt) {
     var wl = opt.lambdas, lam0 = wl[opt.primary].nm / 1000;
     var nR = opt.nFanRay || 41, epr = sys.epd / 2;
-    var fields = opt.fieldsFan || [];
+    var fields = opt.fieldsFan || [], lamsF = wl.map(function (x) { return x.nm / 1000; }), BF = batchBind(sys, lamsF);
+    BF.prepRefs(fields, lamsF);                     // 各视场 × 各波长的参考主光线一次成批解完（和逐个解的逐位相同）
     var rows = [], vmax = 0, i, j, w;
 
     for (i = 0; i < fields.length; i++) {
@@ -1612,16 +2346,20 @@ var OPT = (function () {
       var row = { field: th, imgH: Math.abs(rc.y), T: [], S: [], spanY: spY, spanX: spX };
       for (w = 0; w < wl.length; w++) {
         var lam = wl[w].nm / 1000, T = [], S2 = [];
+        // 成批（12-13）：子午、弧矢两条扇面的瞳点一起瞄准、一起追，再按 j 的顺序取回 —— 和逐条 pupilXY / launch 逐位相同
+        var FU = [], FA = [], FB = [], FT = [];
         for (j = 0; j < nR; j++) {
           var u = -1 + 2 * j / (nR - 1);
-          if (u >= spY.lo && u <= spY.hi) {
-            var q = pupilXY(sys, th, 0, u, lam);
-            if (q) { var r = launch(sys, th, q.ex, q.ey, lam, false); if (r.ok) T.push([u, r.y - rc.y]); }
-          }
-          if (u >= spX.lo && u <= spX.hi) {
-            var q2 = pupilXY(sys, th, u, 0, lam);
-            if (q2) { var r2 = launch(sys, th, q2.ex, q2.ey, lam, false); if (r2.ok) S2.push([u, r2.x - rc.x]); }
-          }
+          if (u >= spY.lo && u <= spY.hi) { FU.push(u); FA.push(0); FB.push(u); FT.push(1); }
+          if (u >= spX.lo && u <= spX.hi) { FU.push(u); FA.push(u); FB.push(0); FT.push(0); }
+        }
+        var nf = FU.length, FX = new Float64Array(nf), FY = new Float64Array(nf), FK = new Uint8Array(nf), FL = new Int32Array(nf), FO = batchOut(nf);
+        BF.pupil(th, lam, nf, FA, FB, FX, FY, FK);
+        for (j = 0; j < nf; j++) FL[j] = w;
+        BF.launch(th, nf, FX, FY, FL, false, null, FO);
+        for (j = 0; j < nf; j++) {
+          if (!FK[j] || !FO.OK[j]) continue;
+          if (FT[j]) T.push([FU[j], FO.Y[j] - rc.y]); else S2.push([FU[j], FO.X[j] - rc.x]);
         }
         T.forEach(function (p) { vmax = Math.max(vmax, Math.abs(p[1])); });
         S2.forEach(function (p) { vmax = Math.max(vmax, Math.abs(p[1])); });
@@ -2078,16 +2816,31 @@ var OPT = (function () {
     var side = Math.max(4, Math.round(Math.sqrt(ctx.R * 4 / Math.PI)));
     var rnd = mulberry32(0x5eed + di * 7919 + fi * 104729 + li * 1299709);
     var cap = side * side, xs = new Float32Array(cap), ys = new Float32Array(cap), n = 0, nIn = 0;
+    /* 成批追迹（12-13）：瞳点照原顺序攒 CH 条一批，瞄准仍逐条查表（aimLookup，查不到才逐条瞄准），追迹成批；
+       每条光线和逐条的 spotRay 逐位相同，落点按原顺序写进 xs / ys */
+    var ap = ctx.ap, CH = 4096, B = batchBind(row.s, [lam]), cEX = new Float64Array(CH), cEY = new Float64Array(CH);
+    var cLI = new Int32Array(CH), O = batchOut(CH), nc = 0;
+    var flush = function () {
+      B.launch(F.th, nc, cEX, cEY, cLI, !!ap, ap, O);
+      for (var k = 0; k < nc; k++) {
+        if (!O.OK[k] || (ap && O.APM[k] > 1.0000001)) continue;
+        xs[n] = O.X[k]; ys[n] = O.Y[k]; n++;
+      }
+      nc = 0;
+    };
     for (var i = 0; i < side; i++) for (var j = 0; j < side; j++) {
       var u = -1 + (i + rnd()) * 2 / side, v = -1 + (j + rnd()) * 2 / side;
       if (u * u + v * v > 1) continue;
       nIn++;
       if (F.ell) { var eu = (u - F.ell.cx) / F.ell.ax, ev = (v - F.ell.cy) / F.ell.ay; if (eu * eu + ev * ev > 1) continue; }
       ctx.nRays++;
-      var h = spotRay(row.s, F.th, u, v, lam, ctx.ap, F.tab);
-      if (!h) continue;
-      xs[n] = h[0]; ys[n] = h[1]; n++;
+      var q = F.tab ? aimLookup(F.tab, u, v) : null;
+      if (!q) q = pupilXY(row.s, F.th, u, v, lam);
+      if (!q) continue;
+      cEX[nc] = q.ex; cEY[nc] = q.ey; nc++;
+      if (nc === CH) flush();
     }
+    if (nc) flush();
     var g = { xs: xs.subarray(0, n), ys: ys.subarray(0, n), n: n, nIn: nIn };
     F.grids[li] = g;
     return g;
@@ -2147,6 +2900,9 @@ var OPT = (function () {
   }
 
   return {
+    // 核对用的开关（tools/batchcheck.js）：batch = 成批追迹，newton = 视场角先试二元牛顿。关掉后结果必须分别和开着时逐位相同 / 在容差内
+    _cfg: function (o) { if (o.batch !== undefined) BATCH = !!o.batch; if (o.newton !== undefined) ANGN = !!o.newton; return { batch: BATCH, newton: ANGN }; },
+    batchBind: batchBind, batchOut: batchOut, launchAp: launchAp, setVigScalar: setVigScalar,
     spotDiagram: spotDiagram, spotPrepare: spotPrepare, spotTrace: spotTrace, spotStats: spotStats, spotRaster: spotRaster,
     _aimLookup: aimLookup,
     defocusDepths: defocusDepths, axialBlur: axialBlur, hardApertures: hardApertures,

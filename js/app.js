@@ -747,13 +747,20 @@
     // 「文件里的后焦距对不对」。写死的镜头和正常的 .zmx 都在 1 波以内，超过就提示。
 
     // 光路图 / 像差 / 光线扇面在主线程算（快）；MTF 按视场分给 Worker（mtfBatch），全部回来后一次性换上 last、整页重画。
-    // 换上之前 last 还是上一次的完整结果，读 last 的地方看到的永远是同一次计算的东西
+    // 换上之前 last 还是上一次的完整结果，读 last 的地方看到的永远是同一次计算的东西。
+    // 先派 MTF、再算光路 / 像差 / 扇面（12-13）：主线程算这三样的时候 Worker 已经在追 MTF 了。这三样只读 sys（瞄准的缓存除外），
+    // 和 Worker 拿到的打包系统无关，先后对调不改结果。走主线程单线程时 mtfBatch 当场同步调回调，回调里现补（side）
     var t0 = performance.now();
-    var lay = OPT.layoutGeometry(sys, opt);
-    var aber = OPT.aberrations(sys, opt);
-    var fan = OPT.rayFan(sys, opt);
-    cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan };
+    var lay = null, aber = null, fan = null;
+    var side = function () {
+      if (lay) return;
+      lay = OPT.layoutGeometry(sys, opt);
+      aber = OPT.aberrations(sys, opt);
+      fan = OPT.rayFan(sys, opt);
+      cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan };
+    };
     mtfBatch('main', [{ sys: sys, opt: opt }], function (res, info) {
+      side();
       var mtf = res[0], dt = performance.now() - t0;
       PENDMSG = PENDMSG.slice(nPend);
       // 渐晕本身不是问题，边缘通光率在信息卡和数据表里都有，不再刷提示
@@ -786,6 +793,7 @@
       syncZoomUI();
       writeHash(hashState(st));
     });
+    side();
     if (MTFW.live.main) $('perfBadge').textContent = '计算中…';   // 多线程还在算（同步算完的话回调里已经写好了）
   }
 
