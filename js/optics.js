@@ -2457,6 +2457,7 @@ var OPT = (function () {
     var bundles = [], maxR = new Array(S.length).fill(0);
     // 放开孔径追出来的一条光线在写死通光（CIR）上的最大相对超出量；pts[0] 是起算点，pts[k + 1] 落在面 k 上
     var LAY_APTOL = 1e-4;
+    function layTraces(th, q, lam) { return launch(sys, th, q.ex, q.ey, lam, false, true).ok; }   // 放开孔径能不能追到像面
     function layApOver(pts) {
       var w = 0;
       for (var k = 0; k < S.length && k + 1 < pts.length; k++)
@@ -2500,6 +2501,20 @@ var OPT = (function () {
               var a0 = aim(sys, th, 0, 0, lam);
               q2 = a0 ? { ex: a0.ex, ey: a0.ey } : pupilAt(sys, th, 0, lam);
             } else q2 = pupilAt(sys, th, u, lam);
+            /* 一束最外侧的两条光线追不通（瞄不到光阑上那一点 / 面上无交点 / 全反射）：往这束的中心二分，画最后一条追得通的。
+               富士 XF 8mm F3.5 的 62° 视场，文件渐晕给的下缘 −0.706 在 S2 之后要「往回走」才碰得到 S3（前两片在这个高度上已经交叉），
+               Zemax 的序列追迹允许这种虚拟负向传播，本页在 S4 上找不到交点 —— 原来这条直接跳过，一束只剩两条线。 */
+            if ((i === 0 || i === nRay - 1) && nRay > 1 && (!q2 || !layTraces(th, q2, lam))) {
+              var uIn = thruAxis ? 0 : (span.lo + span.hi) / 2, qIn = pupilAt(sys, th, uIn, lam), qOk = null;
+              if (qIn && layTraces(th, qIn, lam)) {
+                var ua = uIn, ub = u;
+                for (var it2 = 0; it2 < 30; it2++) {
+                  var um = (ua + ub) / 2, qm = pupilAt(sys, th, um, lam);
+                  if (qm && layTraces(th, qm, lam)) { ua = um; qOk = qm; } else ub = um;
+                }
+              }
+              q2 = qOk;
+            }
             if (!q2) continue;
             var r = launch(sys, th, q2.ex, q2.ey, lam, true);
             /* 被写死的通光（.seq 的 CIR）挡住、但只超出末位的，照常画完：瞳缘本来就定在「刚好通过」的那一点，
