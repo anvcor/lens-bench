@@ -758,13 +758,14 @@
     // 先派 MTF、再算光路 / 像差 / 扇面（12-13）：主线程算这三样的时候 Worker 已经在追 MTF 了。这三样只读 sys（瞄准的缓存除外），
     // 和 Worker 拿到的打包系统无关，先后对调不改结果。走主线程单线程时 mtfBatch 当场同步调回调，回调里现补（side）
     var t0 = performance.now();
-    var lay = null, aber = null, fan = null;
+    var lay = null, aber = null, fan = null, ri = null;
     var side = function () {
       if (lay) return;
       lay = OPT.layoutGeometry(sys, opt);
       aber = OPT.aberrations(sys, opt);
       fan = OPT.rayFan(sys, opt);
-      cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan };
+      ri = calcRI(sys, opt, st, riOpen);
+      cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan, ri: ri };
     };
     mtfBatch('main', [{ sys: sys, opt: opt }], function (res, info) {
       side();
@@ -778,7 +779,7 @@
         if (pvm > st.ngrid / 3)
           msgs.push('波前 PV 达 ' + pvm.toFixed(0) + ' λ，超出 ' + st.ngrid + '² 瞳网格的相位取样能力，衍射 MTF 可能失真——请调大瞳面网格或改用几何模式。');
       }
-      last = { sys: sys, mtf: mtf, lay: lay, aber: aber, fan: fan, opt: opt, st: st, dt: dt, surfaces: p.surfaces };
+      last = { sys: sys, mtf: mtf, lay: lay, aber: aber, fan: fan, ri: ri, opt: opt, st: st, dt: dt, surfaces: p.surfaces };
       syncSdHints();
       spotStale();
       // MTF 在 Worker 里算的时候别处直接显示过的提示（导出成功、读文件出错…）不能被这次的提示盖掉
@@ -789,6 +790,7 @@
       renderLayout();
       renderMTF();
       renderAber();
+      renderRI();
       renderFan();
       renderDataTable();
       var thr = info.threads > 1 ? 'JS ×' + info.threads + ' 线程' : 'JS 单线程';
@@ -917,6 +919,11 @@
         mt2.push(freqs[qi] + ': ' + fmt(r0.T[qi], 2) + ' <i>/</i> ' + fmt(rN.T[qi], 2) + '<i>T</i> ' + fmt(rN.S[qi], 2) + '<i>S</i>');
       if (mt2.length) h.push(specTile('MTF 中心 / 边缘', mt2.join(' &nbsp; '), '按频率 cyc/mm：中心 T / 边缘 T · S（' + (last.mtf.mode === 'diff' ? '衍射' : '几何') + '）'));
       if (rN.thru != null) h.push(specTile('边缘通光率', fmt(rN.thru * 100, 0) + '%', '最大视场的等效通光瞳面积占比（渐晕）'));
+    }
+    if (last.ri && last.ri.rows && last.ri.rows.length) {
+      var riN = last.ri.rows[last.ri.rows.length - 1];
+      h.push(specTile('边缘相对照度', fmt(riN.ri * 100, 1) + '% <i>(' + fmtEv(riN.ev) + ')</i>',
+        '最边缘视场像空间投影立体角相对轴上之比（含 cos⁴θ、瞳像差与通光渐晕）'));
     }
     var A = last.aber, pri = last.opt.primary;
     if (A && A.dist && A.dist[pri]) {
@@ -1335,6 +1342,7 @@
     layout: { ids: ['layout', 'layoutLegend'], title: '2D Layout', main: true, ready: function () { return !!$('layout').innerHTML; } },
     mtf: { ids: ['mtf', 'mtfLegend'], title: 'MTF vs 视场', main: true, ready: function () { return !!$('mtf').innerHTML; } },
     aber: { ids: ['aber', 'aberLegend'], title: '球差 · 场曲/像散 · 畸变', main: true, ready: function () { return !!$('aber').innerHTML; } },
+    ri: { ids: ['ri', 'riLegend'], title: '相对照度 vs 视场', main: true, ready: function () { return riOpen && !!$('ri').innerHTML; } },
     fan: { ids: ['fan', 'fanLegend'], title: '光线扇形', main: true, ready: function () { return !!$('fan').innerHTML; } },
     spot: { ids: ['spotGrid', 'spotLegend'], title: 'Spot', main: true, ready: function () { return SPOT.hasImg; } },
     cmpA: { ids: ['cmpLayA', 'cmpLayLegendA', 'cmpStatA'], cap: function () { return cmpCaption('A'); }, ready: function () { return !!CMP.A.res; } },
@@ -1933,6 +1941,184 @@
       '<span class="lg conv">实线 = 子午 T　虚线 = 弧矢 S（与上面 MTF 图同一约定）</span>' +
       '<span class="lg conv" style="color:' + ink3 + '">球差 = 轴上光线与光轴交点到像面的距离，底端不归零即轴向色差；畸变基准是近轴主光线在像面上的高度</span>';
   }
+
+  /* ================= 相对照度 vs 视场（默认收起，收起时只算两头、显示最边缘照度） ================= */
+  var riOpen = false, RI_NF = 21;
+  var RIPLOT = { w: 780, h: 240, l: 66, r: 66, t: 14, b: 42 };
+  function fmtEv(ev) {
+    if (!isFinite(ev)) return '−∞ EV';
+    if (Math.abs(ev) < 0.005) return '0.00 EV';
+    return (ev > 0 ? '+' : '−') + Math.abs(ev).toFixed(2) + ' EV';
+  }
+  function calcRI(sys, opt, st, full) {
+    var flds, lam0 = opt.lambdas[opt.primary || 0].nm / 1000;
+    if (!full) {
+      flds = opt.maxFov > 0 ? [0, opt.maxFov] : [0];
+    } else if (st.fmode === 'height') {
+      flds = [];
+      for (var i = 0; i < RI_NF; i++) flds.push(i === 0 ? 0 : OPT.angleForHeight(sys, st.fov * i / (RI_NF - 1), lam0));
+    } else {
+      flds = [];
+      for (var j = 0; j < RI_NF; j++) flds.push(opt.maxFov * j / (RI_NF - 1));
+    }
+    var res = OPT.relativeIllumination(sys, Object.assign({}, opt, { riFields: flds, riNrd: 32 }));
+    res.full = !!full;
+    return res;
+  }
+  function setRiOpen(open) {
+    riOpen = !!open;
+    $('riCard').classList.toggle('collapsed', !riOpen);
+    $('riBody').hidden = !riOpen;
+    $('riCopy').hidden = !riOpen;
+    $('riHelpBtn').hidden = !riOpen;
+    $('riToggle').textContent = riOpen ? '收起 ▴' : '展开 ▾';
+    $('riToggle').setAttribute('aria-expanded', riOpen ? 'true' : 'false');
+    if (riOpen && last) {
+      if (!last.ri || !last.ri.full) last.ri = calcRI(last.sys, last.opt, last.st, true);
+      renderRI();
+    }
+  }
+  function renderRI() {
+    if (!last || !last.ri || !last.ri.rows || !last.ri.rows.length) {
+      $('riBadge').textContent = '—';
+      return;
+    }
+    var R = last.ri, rows = R.rows, rEnd = rows[rows.length - 1];
+    $('riBadge').textContent = '最边缘 ' + (rEnd.ri * 100).toFixed(1) + '%（' + fmtEv(rEnd.ev) + '）';
+    if (!riOpen) return;
+    if (!R.full) { R = last.ri = calcRI(last.sys, last.opt, last.st, true); rows = R.rows; rEnd = rows[rows.length - 1]; }
+
+    var svg = $('ri');
+    RIPLOT.w = paneW('ri', 300);
+    var narrow = RIPLOT.w < 400;
+    RIPLOT.l = narrow ? 48 : 56;
+    RIPLOT.r = narrow ? 22 : 52;
+    RIPLOT.t = 16;
+    RIPLOT.b = 42;
+    var iw = RIPLOT.w - RIPLOT.l - RIPLOT.r;
+    // 内图框严格 4:3（宽:高 = 4:3），贴合左栏宽度
+    var ih = Math.round(Math.max(180, Math.min(520, iw * 0.75)));
+    RIPLOT.h = ih + RIPLOT.t + RIPLOT.b;
+    var ink = css('--ink'), ink2 = css('--ink-2'), ink3 = css('--ink-3'), lineC = css('--line-2'), acc = css('--accent');
+    var gw = narrow ? 0.7 : 1;
+    var useH = last.st.fmode === 'height';
+    var xOf = function (r, idx) {
+      if (!useH) return r.field;
+      return r.imgH > 0 || idx === 0 ? r.imgH : (last.st.fov * idx / Math.max(1, rows.length - 1));
+    };
+    var fovMax = Math.max(useH ? Math.max(R.hMax, last.st.fov) : last.st.fov, 1e-6);
+    var maxRi = 1;
+    rows.forEach(function (r) { if (r.ri > maxRi) maxRi = r.ri; });
+    var yTop = maxRi > 1.005 ? Math.ceil(maxRi * 10) / 10 : 1;
+    var X = function (f) { return RIPLOT.l + iw * Math.max(0, Math.min(1, f / fovMax)); };
+    var Y = function (v) { return RIPLOT.t + ih * (1 - Math.max(0, Math.min(yTop, v)) / yTop); };
+    var g = [];
+
+    // 纵轴网格（0..100%，超 100% 时按 20% 向上延）
+    var yStep = 0.2;
+    for (var yv = 0; yv <= yTop + 1e-6; yv += yStep) {
+      var y = Y(yv);
+      g.push('<line x1="' + RIPLOT.l + '" y1="' + y.toFixed(1) + '" x2="' + (RIPLOT.l + iw) + '" y2="' + y.toFixed(1) +
+        '" stroke="' + lineC + '" stroke-width="' + gw + '"/>');
+      g.push('<text x="' + (RIPLOT.l - 8) + '" y="' + (y + 4).toFixed(1) + '" fill="' + ink3 +
+        '" font-size="10.5" text-anchor="end" font-family="IBM Plex Mono, monospace">' + Math.round(yv * 100) + '%</text>');
+    }
+    if (yTop > 1.005) {
+      var y100 = Y(1);
+      g.push('<line x1="' + RIPLOT.l + '" y1="' + y100.toFixed(1) + '" x2="' + (RIPLOT.l + iw) + '" y2="' + y100.toFixed(1) +
+        '" stroke="' + ink3 + '" stroke-width="' + gw + '" stroke-dasharray="3 3" opacity=".7"/>');
+    }
+    // 宽屏右侧标出等效 EV 暗角档数（0 / -1 / -2 / -3 EV）
+    if (!narrow) {
+      [0, -1, -2, -3].forEach(function (ev) {
+        var rVal = Math.pow(2, ev);
+        if (rVal > yTop) return;
+        var ye = Y(rVal);
+        g.push('<line x1="' + (RIPLOT.l + iw) + '" y1="' + ye.toFixed(1) + '" x2="' + (RIPLOT.l + iw + 4) + '" y2="' + ye.toFixed(1) +
+          '" stroke="' + ink3 + '" stroke-width="' + gw + '"/>');
+        g.push('<text x="' + (RIPLOT.l + iw + 8) + '" y="' + (ye + 3.5).toFixed(1) + '" fill="' + ink3 +
+          '" font-size="10" font-family="IBM Plex Mono, monospace">' + (ev === 0 ? '0 EV' : '−' + Math.abs(ev) + ' EV') + '</text>');
+      });
+    }
+
+    // 横轴网格（左栏较窄，控制在 4–9 条刻度线避免拥挤）
+    var step = niceStep(fovMax / Math.max(4, Math.min(9, Math.round(iw / 58))));
+    for (var f = 0; f <= fovMax + step * 1e-6; f += step) {
+      var x = X(Math.min(f, fovMax));
+      g.push('<line x1="' + x.toFixed(1) + '" y1="' + RIPLOT.t + '" x2="' + x.toFixed(1) + '" y2="' + (RIPLOT.t + ih) +
+        '" stroke="' + lineC + '" stroke-width="' + gw + '"/>');
+      g.push('<line x1="' + x.toFixed(1) + '" y1="' + (RIPLOT.t + ih) + '" x2="' + x.toFixed(1) + '" y2="' + (RIPLOT.t + ih + 5) +
+        '" stroke="' + ink3 + '" stroke-width="' + gw + '"/>');
+      g.push('<text x="' + x.toFixed(1) + '" y="' + (RIPLOT.t + ih + 17) + '" fill="' + ink3 +
+        '" font-size="10.5" text-anchor="middle" font-family="IBM Plex Mono, monospace">' + (+f.toFixed(2)) + '</text>');
+    }
+    g.push('<text x="' + (RIPLOT.l + iw / 2) + '" y="' + (RIPLOT.h - 6) + '" fill="' + ink2 + '" font-size="11" text-anchor="middle">' +
+      (useH ? 'Y 实像高 (mm)' : '半视场角 (°)') + '</text>');
+    g.push('<text transform="translate(' + (RIPLOT.l - (narrow ? 36 : 41)) + ',' + (RIPLOT.t + ih / 2) + ') rotate(-90)" fill="' + ink2 +
+      '" font-size="11" text-anchor="middle">相对照度</text>');
+    g.push('<rect x="' + RIPLOT.l + '" y="' + RIPLOT.t + '" width="' + iw + '" height="' + ih +
+      '" fill="none" stroke="' + css('--line') + '" stroke-width="' + gw + '"/>');
+
+    var pts = rows.map(function (r, idx) { return [X(xOf(r, idx)), Y(r.ri)]; });
+    var pathD = pchip(pts);
+    if (pts.length >= 2) {
+      var yBase = Y(0).toFixed(2);
+      var areaD = pathD + ' L' + pts[pts.length - 1][0].toFixed(2) + ' ' + yBase + ' L' + pts[0][0].toFixed(2) + ' ' + yBase + ' Z';
+      g.push('<path d="' + areaD + '" fill="' + acc + '" fill-opacity="0.11"/>');
+      g.push('<path d="' + pathD + '" fill="none" stroke="' + acc + '" stroke-width="' + (narrow ? 1.4 : 1.8) +
+        '" stroke-linejoin="round" stroke-linecap="round"/>');
+      var ep = pts[pts.length - 1];
+      g.push('<circle cx="' + ep[0].toFixed(2) + '" cy="' + ep[1].toFixed(2) + '" r="' + (narrow ? 2.6 : 3) + '" fill="' + acc + '"/>');
+    }
+
+    g.push('<g id="rixh" style="display:none"><line x1="0" y1="' + RIPLOT.t + '" x2="0" y2="' + (RIPLOT.t + ih) +
+      '" stroke="' + ink + '" stroke-width="1" opacity=".45"/><circle cx="0" cy="0" r="3.5" fill="' + acc +
+      '" stroke="' + css('--panel') + '" stroke-width="1.5"/></g>');
+    g.push('<rect id="rihit" x="' + RIPLOT.l + '" y="' + RIPLOT.t + '" width="' + iw + '" height="' + ih +
+      '" fill="transparent" style="cursor:crosshair"/>');
+
+    svg.setAttribute('viewBox', '0 0 ' + RIPLOT.w + ' ' + RIPLOT.h);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.innerHTML = g.join('');
+    attachRiHover(svg, iw, X, Y, xOf);
+
+    var modeTxt = R.vigMode === 'aperture'
+      ? '真实通光逐面裁剪（' + R.nAp + '/' + R.nSur + ' 面 · 猫眼）'
+      : '渐晕系数等效椭圆估算（无足够写死通光面）';
+    $('riLegend').innerHTML =
+      '<span class="lg"><span class="sw" style="background:' + acc + '"></span>相对照度 @' + R.lamNm + ' nm（投影立体角 Ω′<sub>proj</sub>，轴上 = 100%）</span>' +
+      '<span class="lg conv">' + modeTxt + '</span>' +
+      '<span class="lg conv" style="color:' + ink3 + '">NRD ' + R.nrd + ' · 边缘主光线角 ' + rEnd.chiefDeg.toFixed(1) + '°</span>';
+  }
+  function attachRiHover(svg, iw, X, Y, xOf) {
+    var zone = svg.querySelector('#rihit'), xh = svg.querySelector('#rixh');
+    if (!zone || !xh) return;
+    var line = xh.querySelector('line'), dot = xh.querySelector('circle'), bar = $('riHover');
+    function move(ev) {
+      if (!last || !last.ri || !last.ri.rows.length) return;
+      var rect = svg.getBoundingClientRect();
+      var xu = (ev.clientX - rect.left) / rect.width * RIPLOT.w;
+      var frac = Math.max(0, Math.min(1, (xu - RIPLOT.l) / iw));
+      var rows = last.ri.rows, idx = Math.round(frac * (rows.length - 1)), r = rows[idx];
+      var px = X(xOf(r, idx)), py = Y(r.ri);
+      line.setAttribute('x1', px); line.setAttribute('x2', px);
+      dot.setAttribute('cx', px); dot.setAttribute('cy', py);
+      xh.style.display = '';
+      bar.innerHTML = '<b>' + r.field.toFixed(2) + '°</b> · 像高 <b>' + r.imgH.toFixed(3) + '</b> mm · 相对照度 <b>' +
+        (r.ri * 100).toFixed(1) + '%</b>（<b>' + fmtEv(r.ev) + '</b>） · 像方主光线角 <b>' + r.chiefDeg.toFixed(1) + '°</b>';
+    }
+    zone.addEventListener('pointermove', move);
+    zone.addEventListener('pointerdown', move);
+    zone.addEventListener('pointerleave', function () {
+      xh.style.display = 'none';
+      bar.textContent = '把指针移到图上可读取任意视场的相对照度与暗角 EV。';
+    });
+  }
+  $('riToggle').addEventListener('click', function () { setRiOpen(!riOpen); });
+  $('riHead').addEventListener('click', function (ev) {
+    if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+    setRiOpen(!riOpen);
+  });
 
   /* ================= 光线扇形 =================
      布局照 CODE V 的 RIM：每个视场一行，左格子午、右格弧矢，最上面是最大视场。
@@ -4121,7 +4307,7 @@
     var cur = document.documentElement.getAttribute('data-theme');
     var dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
-    if (last) { renderLayout(); renderMTF(); renderAber(); renderFan(); }
+    if (last) { renderLayout(); renderMTF(); renderAber(); renderRI(); renderFan(); }
     cmpRerender();
   });
 
@@ -4850,7 +5036,7 @@
       if (w === roW) return;                     // 只认宽度变化
       roW = w;
       clearTimeout(roT);
-      roT = setTimeout(function () { if (last) { renderLayout(); renderMTF(); renderAber(); renderFan(); } }, 130);
+      roT = setTimeout(function () { if (last) { renderLayout(); renderMTF(); renderAber(); renderRI(); renderFan(); } }, 130);
     }).observe(document.querySelector('.viewcol'));
   }
 })();

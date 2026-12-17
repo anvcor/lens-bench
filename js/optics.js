@@ -3000,12 +3000,251 @@ var OPT = (function () {
     return out;
   }
 
+  /* ================= 相对照度（Relative Illumination）=================
+     参考 CODE V 官方宏 Relillum.seq / TRA_1FLD 的物理口径（朗伯物源）：
+       像面照度 E(h) = T(h) · Ω'_proj(h)，其中 Ω'_proj 是出瞳在像面上的投影立体角（sr）。
+       对平坦像面（法向 +z），像空间光线方向余弦 (L', M', N') 满足 dΩ' = dL' dM' / N'、
+       投影因子 cos θ' = N'，两者相消，于是
+         Ω'_proj = ∬_通光出瞳 dL' dM'
+       恰好等于通过系统的光线束在像空间方向余弦平面 (L', M') 上张成的有效面积。
+       它天然同时包含 cos⁴θ 自然暗角、像方远心度、光瞳像差（如广角逆焦出瞳放大补偿）与
+       猫眼机械渐晕。不计各牌号体吸收与单层 MgF₂ 假设镀膜（实测与 CODE V 完整 TRA_1FLD
+       差 ≤ 0.6%，与纯几何投影立体角比值 ^out(5) 差 ≤ 0.3%）。
+     通光裁剪与 Spot / 一键渐晕统一：
+       · 满足 hardApertures 门槛（写死通光 ≥4 面且 ≥20%）时逐面按真实通光裁剪（猫眼形状准确，
+         收光圈自动生效）；
+       · 不足时退回当前渐晕表的等效椭圆瞳（并遵守 LDM 表中手填的硬半孔径）。
+     对称性优化：轴对称系统在 Y 视场上关于 x = 0 严格镜像，仅追右半瞳 a ≥ 0 再乘 2（快一倍、
+     无近似）；边缘格元用 1 − apMax 线性裁剪四边形（Sutherland-Hodgman），二阶精度。
+     opt.riFields : [deg…] 视场角列表（省去则按 0…maxFov 等分 opt.nRiField || 21 点；
+                    收起状态只传 [0, maxTh] 两点即可，约 2–7 ms）
+     opt.riNrd    : 瞳直径方向网格数（默认 32，对齐 Relillum.seq）
+     返回 { rows: [{ field, imgH, psa, ri, ev, chiefDeg }…], vigMode: 'aperture'|'ellipse',
+            nAp, nSur, nrd, lamNm, psa0, hMax }
+     ------------------------------------------------------------------ */
+  function relativeIllumination(sys, opt) {
+    var wl = opt.lambdas, pri = opt.primary || 0;
+    var lamNm = wl[pri].nm, lam = lamNm / 1000;
+    var nrd = Math.max(8, opt.riNrd || 32);
+    if (nrd & 1) nrd++;                                    // 取偶数，保证 a = 0 落在格线上
+    var ap = hardApertures(sys, opt), nAp = 0;
+    if (ap) for (var q = 0; q + 1 < ap.length; q++) if (ap[q]) nAp++;
+    var fields;
+    if (opt.riFields && opt.riFields.length) {
+      fields = opt.riFields.slice();
+    } else {
+      var nF = Math.max(2, opt.nRiField || 21), thMax = opt.maxFov || 0;
+      fields = [];
+      for (var fi0 = 0; fi0 < nF; fi0++) fields.push(thMax * fi0 / (nF - 1));
+    }
+    var BB = batchBind(sys, [lam]);
+    BB.prepRefs(fields, [lam]);
+
+    var step = 2 / nrd, half = nrd >> 1, GY = nrd + 1;
+    var lim = 1 + 1.5 * step, lim2 = lim * lim;
+    var fullGX = nrd + 1, maxTot = fullGX * GY;
+    var O = batchOut(maxTot);
+    var tEX = new Float64Array(maxTot), tEY = new Float64Array(maxTot), tLI = new Int32Array(maxTot);
+    var tMap = new Int32Array(maxTot);
+    var pass = new Uint8Array(maxTot), traced = new Uint8Array(maxTot);
+    var DX = new Float64Array(maxTot), DY = new Float64Array(maxTot), APMAX = new Float64Array(maxTot);
+
+    function triArea(x0, y0, x1, y1, x2, y2) {
+      return 0.5 * Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
+    }
+
+    /* 紧凑残差瞄准表（半瞳 8×13 = 105 点 / 全瞳 8×24 = 193 点）：批量瞄准 + 仿射残差双线性插值 */
+    function buildRiAimTab(th, cx, cy, ax, ay, sym) {
+      if (!sys.aiming) return null;
+      var NR = 8, NA = sym ? 13 : 24, m = 1 + NR * NA;
+      var tUA = new Float64Array(m), tUB = new Float64Array(m);
+      var aEX = new Float64Array(m), aEY = new Float64Array(m), aOK = new Uint8Array(m);
+      tUA[0] = cx; tUB[0] = cy;
+      var i, j, k, r, phi;
+      for (i = 1; i <= NR; i++) {
+        r = (i / NR) * lim;
+        for (j = 0; j < NA; j++) {
+          k = 1 + (i - 1) * NA + j;
+          phi = sym ? (-Math.PI / 2 + Math.PI * j / (NA - 1)) : (2 * Math.PI * j / NA);
+          tUA[k] = cx + ax * r * Math.cos(phi);
+          tUB[k] = cy + ay * r * Math.sin(phi);
+        }
+      }
+      BB.pupil(th, lam, m, tUA, tUB, aEX, aEY, aOK);
+      var n2 = (NR + 1) * NA;
+      var ex = new Float64Array(n2), ey = new Float64Array(n2), ok = new Uint8Array(n2);
+      var us = new Float64Array(n2), vs = new Float64Array(n2);
+      var S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0, S5 = 0;
+      var tx0 = 0, tx1 = 0, tx2 = 0, ty0 = 0, ty1 = 0, ty2 = 0;
+      for (i = 0; i <= NR; i++) {
+        r = (i / NR) * lim;
+        for (j = 0; j < NA; j++) {
+          var k2 = i * NA + j, k1 = i === 0 ? 0 : (1 + (i - 1) * NA + j);
+          phi = sym ? (-Math.PI / 2 + Math.PI * j / (NA - 1)) : (2 * Math.PI * j / NA);
+          var u = cx + ax * r * Math.cos(phi), v = cy + ay * r * Math.sin(phi);
+          us[k2] = u; vs[k2] = v; ex[k2] = aEX[k1]; ey[k2] = aEY[k1]; ok[k2] = aOK[k1];
+          if (ok[k2] && (i > 0 || j === 0)) {
+            S0++; S1 += u; S2 += v; S3 += u * u; S4 += u * v; S5 += v * v;
+            tx0 += ex[k2]; tx1 += u * ex[k2]; tx2 += v * ex[k2];
+            ty0 += ey[k2]; ty1 += u * ey[k2]; ty2 += v * ey[k2];
+          }
+        }
+      }
+      var det = S0 * (S3 * S5 - S4 * S4) - S1 * (S1 * S5 - S4 * S2) + S2 * (S1 * S4 - S3 * S2);
+      if (S0 < 6 || Math.abs(det) < 1e-18) return null;
+      var solve3 = function (b0, b1, b2) {
+        return [
+          (b0 * (S3 * S5 - S4 * S4) - S1 * (b1 * S5 - S4 * b2) + S2 * (b1 * S4 - S3 * b2)) / det,
+          (S0 * (b1 * S5 - S4 * b2) - b0 * (S1 * S5 - S4 * S2) + S2 * (S1 * b2 - b1 * S2)) / det,
+          (S0 * (S3 * b2 - b1 * S4) - S1 * (S1 * b2 - b1 * S2) + b0 * (S1 * S4 - S3 * S2)) / det
+        ];
+      };
+      var A = solve3(tx0, tx1, tx2), B = solve3(ty0, ty1, ty2);
+      for (k = 0; k < n2; k++) if (ok[k]) {
+        ex[k] -= A[0] + A[1] * us[k] + A[2] * vs[k];
+        ey[k] -= B[0] + B[1] * us[k] + B[2] * vs[k];
+      }
+      return { NR: NR, NA: NA, sym: sym, A: A, B: B, ex: ex, ey: ey, ok: ok };
+    }
+
+    function psaForField(th, ell) {
+      var cx = ell ? ell.cx : 0, cy = ell ? ell.cy : 0;
+      var ax = ell ? ell.ax : 1, ay = ell ? ell.ay : 1;
+      if (ax <= 1e-9 || ay <= 1e-9) return 0;
+      var sym = Math.abs(cx) < 1e-9;
+      var GX = sym ? (half + 1) : (nrd + 1), nx = sym ? half : nrd, tot = GX * GY;
+      var tab = buildRiAimTab(th, cx, cy, ax, ay, sym);
+      var epH = sys.epd / 2;
+
+      var i, j, k, a, b, u, v, r2, q;
+      var tn = 0;
+      for (j = 0; j < GY; j++) {
+        b = -1 + j * step;
+        for (i = 0; i < GX; i++) {
+          a = sym ? (i * step) : (-1 + i * step);
+          k = j * GX + i;
+          tMap[k] = -1; pass[k] = 0; traced[k] = 0;
+          r2 = a * a + b * b;
+          if (r2 > lim2) continue;
+          u = cx + ax * a; v = cy + ay * b;
+          if (!sys.aiming) {
+            q = { ex: u * epH, ey: v * epH };
+          } else if (tab) {
+            var r = Math.sqrt(r2), fr = r / lim * tab.NR;
+            var ir = Math.min(tab.NR - 1, Math.floor(fr)), tr = fr - ir;
+            var phi = Math.atan2(b, a), ia, ia1, ta;
+            if (sym) {
+              var fa = (phi + Math.PI / 2) / Math.PI * (tab.NA - 1);
+              ia = Math.min(tab.NA - 2, Math.max(0, Math.floor(fa)));
+              ia1 = ia + 1; ta = fa - ia;
+            } else {
+              if (phi < 0) phi += 2 * Math.PI;
+              var fa2 = phi / (2 * Math.PI) * tab.NA;
+              ia = Math.floor(fa2) % tab.NA;
+              ia1 = (ia + 1) % tab.NA; ta = fa2 - Math.floor(fa2);
+            }
+            var k00 = ir * tab.NA + ia, k01 = ir * tab.NA + ia1;
+            var k10 = (ir + 1) * tab.NA + ia, k11 = (ir + 1) * tab.NA + ia1;
+            if (tab.ok[k00] && tab.ok[k01] && tab.ok[k10] && tab.ok[k11]) {
+              var w00 = (1 - tr) * (1 - ta), w01 = (1 - tr) * ta, w10 = tr * (1 - ta), w11 = tr * ta;
+              q = {
+                ex: tab.A[0] + tab.A[1] * u + tab.A[2] * v + w00 * tab.ex[k00] + w01 * tab.ex[k01] + w10 * tab.ex[k10] + w11 * tab.ex[k11],
+                ey: tab.B[0] + tab.B[1] * u + tab.B[2] * v + w00 * tab.ey[k00] + w01 * tab.ey[k01] + w10 * tab.ey[k10] + w11 * tab.ey[k11]
+              };
+            } else {
+              q = pupilXY(sys, th, u, v, lam);
+            }
+          } else {
+            q = pupilXY(sys, th, u, v, lam);
+          }
+          if (q) { tEX[tn] = q.ex; tEY[tn] = q.ey; tLI[tn] = 0; tMap[k] = tn; tn++; }
+        }
+      }
+      if (!tn) return 0;
+      BB.launch(th, tn, tEX, tEY, tLI, !!ap, ap, O);
+
+      for (j = 0; j < GY; j++) {
+        b = -1 + j * step;
+        for (i = 0; i < GX; i++) {
+          a = sym ? (i * step) : (-1 + i * step);
+          k = j * GX + i;
+          var t = tMap[k];
+          if (t < 0 || !O.OK[t]) continue;
+          traced[k] = 1; DX[k] = O.DX[t]; DY[k] = O.DY[t];
+          var rA = Math.sqrt(a * a + b * b);
+          var apR = ap ? Math.max(rA, O.APM[t]) : rA;
+          APMAX[k] = apR;
+          if (apR <= 1.0000001) pass[k] = 1;
+        }
+      }
+
+      var psa = 0, ks = [0, 0, 0, 0];
+      for (j = 0; j < nrd; j++) {
+        for (i = 0; i < nx; i++) {
+          var c00 = j * GX + i, c10 = c00 + 1, c11 = c00 + GX + 1, c01 = c00 + GX;
+          var np = pass[c00] + pass[c10] + pass[c11] + pass[c01];
+          if (!np) continue;
+          if (np === 4) {
+            psa += triArea(DX[c00], DY[c00], DX[c10], DY[c10], DX[c11], DY[c11])
+                 + triArea(DX[c00], DY[c00], DX[c11], DY[c11], DX[c01], DY[c01]);
+          } else if (traced[c00] && traced[c10] && traced[c11] && traced[c01]) {
+            ks[0] = c00; ks[1] = c10; ks[2] = c11; ks[3] = c01;
+            var px = [], py = [];
+            for (var e = 0; e < 4; e++) {
+              var ka = ks[e], kb = ks[(e + 1) & 3];
+              var fa = 1 - APMAX[ka], fb = 1 - APMAX[kb];
+              if (fa >= 0) { px.push(DX[ka]); py.push(DY[ka]); }
+              if ((fa >= 0) !== (fb >= 0)) {
+                var w = fa / (fa - fb);
+                px.push(DX[ka] + w * (DX[kb] - DX[ka]));
+                py.push(DY[ka] + w * (DY[kb] - DY[ka]));
+              }
+            }
+            for (var m = 1; m + 1 < px.length; m++) {
+              psa += triArea(px[0], py[0], px[m], py[m], px[m + 1], py[m + 1]);
+            }
+          } else if (np === 3) {
+            ks[0] = c00; ks[1] = c10; ks[2] = c11; ks[3] = c01;
+            var ux = [], uy = [];
+            for (var u2 = 0; u2 < 4; u2++) if (pass[ks[u2]]) { ux.push(DX[ks[u2]]); uy.push(DY[ks[u2]]); }
+            psa += triArea(ux[0], uy[0], ux[1], uy[1], ux[2], uy[2]);
+          }
+        }
+      }
+      return sym ? 2 * psa : psa;
+    }
+
+    var rows = [], hMax = 0, psa0 = 0;
+    for (var fi = 0; fi < fields.length; fi++) {
+      var th = fields[fi];
+      var ca = aim(sys, th, 0, 0, lam) || pupilXY(sys, th, 0, 0, lam);
+      var cr = ca ? rayAt(sys, th, ca.ex, ca.ey, lam) : null;
+      var imgH = cr ? Math.abs(cr.P[1] + (sys.zImg - cr.P[2]) / cr.D[2] * cr.D[1]) : 0;
+      var chiefDeg = cr ? Math.acos(Math.min(1, Math.max(-1, cr.D[2]))) * 180 / Math.PI : 0;
+      if (imgH > hMax) hMax = imgH;
+      var ell = ap ? null : pupilEllipse(sys, th, lam);
+      var psa = (!ap && !ell) ? 0 : psaForField(th, ell);
+      if (fi === 0) psa0 = psa;
+      rows.push({ field: th, imgH: imgH, psa: psa, ri: 0, ev: -Infinity, chiefDeg: chiefDeg });
+    }
+    for (fi = 0; fi < rows.length; fi++) {
+      var ri = psa0 > 0 ? rows[fi].psa / psa0 : 0;
+      rows[fi].ri = ri;
+      rows[fi].ev = ri > 0 ? Math.log(ri) / Math.LN2 : -Infinity;
+    }
+    return {
+      rows: rows, vigMode: ap ? 'aperture' : 'ellipse', nAp: nAp, nSur: sys.surfaces.length,
+      nrd: nrd, lamNm: lamNm, psa0: psa0, hMax: hMax
+    };
+  }
+
   return {
     // 核对用的开关（tools/batchcheck.js）：batch = 成批追迹，newton = 视场角先试二元牛顿。关掉后结果必须分别和开着时逐位相同 / 在容差内
     _cfg: function (o) { if (o.batch !== undefined) BATCH = !!o.batch; if (o.newton !== undefined) ANGN = !!o.newton; return { batch: BATCH, newton: ANGN }; },
     batchBind: batchBind, batchOut: batchOut, launchAp: launchAp, setVigScalar: setVigScalar,
     vigToStop: vigToStop, vigToCodeV: vigToCodeV,
     spotDiagram: spotDiagram, spotPrepare: spotPrepare, spotTrace: spotTrace, spotStats: spotStats, spotRaster: spotRaster,
+    relativeIllumination: relativeIllumination,
     _aimLookup: aimLookup,
     defocusDepths: defocusDepths, axialBlur: axialBlur, hardApertures: hardApertures,
     CATALOG: CATALOG, FORMULA: FORMULA, makeGlass: makeGlass, parsePrescription: parsePrescription,

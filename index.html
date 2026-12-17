@@ -94,10 +94,10 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-
 
 /* ---------- 工作区 ---------- */
 .work{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,6fr);gap:10px;align-items:stretch}
-/* 两列等高，每列最后一张卡片（左：波长，右：球差 · 场曲 · 畸变）吃掉多出来的高度，底边对齐。
-   哪列短就哪列的最后一张往下延；换镜头（表格行数变）、展开说明 / 数据表都是纯 CSS 自动跟上。
+/* 右栏最后一张卡片（球差 · 场曲 · 畸变）吃掉多出来的高度，底边对齐；
+   左栏的「相对照度」默认收起紧贴在「波长」卡片下方，不强行拉长留白。
    窄屏单列时各占一行、没有多余高度，不受影响。 */
-.leftcol > :last-child,.viewcol > :last-child{flex:1 1 auto}
+.viewcol > :last-child{flex:1 1 auto}
 .leftcol{display:flex;flex-direction:column;gap:10px;min-width:0}
 .leftcol > *{flex:0 0 auto}
 @media(max-width:1040px){.work{grid-template-columns:minmax(0,1fr)}}
@@ -512,9 +512,13 @@ table.data tbody tr:hover{background:var(--panel-2)}
    Layout 只锐化镜片那一组（.lglass）：光线、变焦轨迹是 0.8~1 px 的长斜线，锐化后在 iPhone 上看得出锯齿。
    电脑上只套 MTF vs 视场（作者要的），用弱一半的 #fxSharpLo：电脑屏 1~1.5 倍，像素粗，强度 0.5 时陡段台阶显眼，作者要「锐化少一点」。
    Spot 是光斑能量分布图，锐化等于改数据观感，任何时候都不套 */
-#mtf{filter:url(#fxSharpLo)}
+.card > header.rihead{cursor:pointer;user-select:none}
+.card.collapsed > header.rihead{border-bottom:0}
+.ribody[hidden]{display:none}
+.hbtn[hidden],.helpbtn[hidden]{display:none}
+#mtf,#ri{filter:url(#fxSharpLo)}
 @media(max-width:760px){
-  #mtf, #aber, #fan, #cmpMtf, #layout .lglass{filter:url(#fxSharp)}
+  #mtf, #aber, #ri, #fan, #cmpMtf, #layout .lglass{filter:url(#fxSharp)}
 }
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -687,6 +691,28 @@ table.data tbody tr:hover{background:var(--panel-2)}
         <p class="note">权重按<b>通量</b>参与多色 MTF 合成——各波长的复数 OTF 加权求和后取模，参考点是多色质心，因此色焦移会如实压低 MTF。<b>主波长</b>用于近轴量、光线瞄准、衍射极限参考线和单色 Layout。颜色可点开手动改，改到波长上就会被重算回谱色。Layout 切到「按波长着色」时使用（同时用线型区分，不只靠颜色）。</p>
       </div>
     </section>
+
+    <!-- ---- 相对照度（默认收起，紧贴波长卡片下方） ---- -->
+    <section class="card collapsed" id="riCard">
+      <header class="rihead" id="riHead">
+        <h2>相对照度 vs 视场</h2>
+        <span class="grow"></span>
+        <button class="hbtn" id="riCopy" type="button" data-copy="ri" hidden title="把图连同图例渲染成 PNG 复制到剪贴板；剪贴板不可用时改为下载">复制图片</button>
+        <span class="badge live" id="riBadge" title="最边缘视场的相对照度（以轴上 0 视场为 100%）及等效暗角档数">—</span>
+        <button class="hbtn" id="riToggle" type="button" aria-controls="riBody" aria-expanded="false" title="展开或收起相对照度曲线">展开 ▾</button>
+        <button class="helpbtn" id="riHelpBtn" type="button" data-help="riHelp" aria-controls="riHelp" aria-expanded="false" hidden aria-label="使用说明">?</button>
+      </header>
+      <div class="ribody" id="riBody" hidden>
+        <div class="plotwrap"><svg class="plot" id="ri" role="img" aria-label="相对照度随视场变化曲线"></svg></div>
+        <div class="legend" id="riLegend"></div>
+        <div class="hoverbar mono" id="riHover">把指针移到图上可读取任意视场的相对照度与暗角 EV。</div>
+        <div class="helpwrap" id="riHelp" hidden>
+          <p class="note"><b>算的是什么</b>：参考 CODE V 官方宏 <code>Relillum.seq</code> / <code>TRA_1FLD</code> 的物理定义（朗伯物源），逐视场计算像空间出瞳的<b>投影立体角</b> Ω′<sub>proj</sub> = ∬ dL′ dM′（通光光线束在像空间方向余弦平面上张成的有效面积），除以轴上视场（0 视场 = 100%）得到相对照度，并换算为暗角档数 EV = log<sub>2</sub>(RI)。</p>
+          <p class="note"><b>包含与不含什么</b>：方向余弦面积天然、严格地包含 <b>cos⁴θ 自然暗角</b>、像方远心度、光瞳像差（如超广角逆焦镜头的出瞳放大补偿）以及镜片真实通光孔径造成的「猫眼」机械渐晕；默认不含各玻璃牌号的体吸收与 CODE V 假设的单层 MgF₂ 镀膜反射（现代镜头多为宽带多层 AR 镀膜；在 14 / 35 / 55 / 85 mm 等代表镜头上与 CODE V <code>TRA_1FLD</code> 的纯几何投影立体角比值差 ≤ 0.3%，与含单层镀膜及体吸收的完整 <code>Relillum.seq</code> 差 ≤ 0.6%）。</p>
+          <p class="note"><b>通光裁剪口径</b>：与 Spot / 一键渐晕统一——写死通光达到 ≥ 4 面且 ≥ 20% 总面数时，逐面按真实通光孔径裁剪（猫眼形状准确，改 F/# 收光圈自动生效）；不足时退回当前渐晕表的等效椭圆瞳，图例中会标明所用口径。默认收起时仅计算轴上与最边缘两视场（几毫秒）用于显示边缘照度，展开后按需计算完整 21 点曲线。</p>
+        </div>
+      </div>
+    </section>
     </div>
 
     <!-- ---- 右：Layout + MTF ---- -->
@@ -708,7 +734,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
         </details>
       </section>
 
-      <section class="card">
+      <section class="card" id="aberCard">
         <header><h2>球差 · 场曲/像散 · 畸变</h2><span class="grow"></span><button class="hbtn" type="button" data-copy="aber" title="把图连同图例渲染成 PNG 复制到剪贴板；剪贴板不可用时改为下载">复制图片</button><span class="badge" id="aberBadge">—</span></header>
         <div class="plotwrap"><svg class="plot" id="aber" role="img" aria-label="纵向球差、像散场曲与畸变曲线"></svg></div>
         <div class="legend" id="aberLegend"></div>

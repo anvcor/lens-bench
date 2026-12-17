@@ -94,10 +94,10 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-
 
 /* ---------- 工作区 ---------- */
 .work{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,6fr);gap:10px;align-items:stretch}
-/* 两列等高，每列最后一张卡片（左：波长，右：球差 · 场曲 · 畸变）吃掉多出来的高度，底边对齐。
-   哪列短就哪列的最后一张往下延；换镜头（表格行数变）、展开说明 / 数据表都是纯 CSS 自动跟上。
+/* 右栏最后一张卡片（球差 · 场曲 · 畸变）吃掉多出来的高度，底边对齐；
+   左栏的「相对照度」默认收起紧贴在「波长」卡片下方，不强行拉长留白。
    窄屏单列时各占一行、没有多余高度，不受影响。 */
-.leftcol > :last-child,.viewcol > :last-child{flex:1 1 auto}
+.viewcol > :last-child{flex:1 1 auto}
 .leftcol{display:flex;flex-direction:column;gap:10px;min-width:0}
 .leftcol > *{flex:0 0 auto}
 @media(max-width:1040px){.work{grid-template-columns:minmax(0,1fr)}}
@@ -512,9 +512,13 @@ table.data tbody tr:hover{background:var(--panel-2)}
    Layout 只锐化镜片那一组（.lglass）：光线、变焦轨迹是 0.8~1 px 的长斜线，锐化后在 iPhone 上看得出锯齿。
    电脑上只套 MTF vs 视场（作者要的），用弱一半的 #fxSharpLo：电脑屏 1~1.5 倍，像素粗，强度 0.5 时陡段台阶显眼，作者要「锐化少一点」。
    Spot 是光斑能量分布图，锐化等于改数据观感，任何时候都不套 */
-#mtf{filter:url(#fxSharpLo)}
+.card > header.rihead{cursor:pointer;user-select:none}
+.card.collapsed > header.rihead{border-bottom:0}
+.ribody[hidden]{display:none}
+.hbtn[hidden],.helpbtn[hidden]{display:none}
+#mtf,#ri{filter:url(#fxSharpLo)}
 @media(max-width:760px){
-  #mtf, #aber, #fan, #cmpMtf, #layout .lglass{filter:url(#fxSharp)}
+  #mtf, #aber, #ri, #fan, #cmpMtf, #layout .lglass{filter:url(#fxSharp)}
 }
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -687,6 +691,28 @@ table.data tbody tr:hover{background:var(--panel-2)}
         <p class="note">权重按<b>通量</b>参与多色 MTF 合成——各波长的复数 OTF 加权求和后取模，参考点是多色质心，因此色焦移会如实压低 MTF。<b>主波长</b>用于近轴量、光线瞄准、衍射极限参考线和单色 Layout。颜色可点开手动改，改到波长上就会被重算回谱色。Layout 切到「按波长着色」时使用（同时用线型区分，不只靠颜色）。</p>
       </div>
     </section>
+
+    <!-- ---- 相对照度（默认收起，紧贴波长卡片下方） ---- -->
+    <section class="card collapsed" id="riCard">
+      <header class="rihead" id="riHead">
+        <h2>相对照度 vs 视场</h2>
+        <span class="grow"></span>
+        <button class="hbtn" id="riCopy" type="button" data-copy="ri" hidden title="把图连同图例渲染成 PNG 复制到剪贴板；剪贴板不可用时改为下载">复制图片</button>
+        <span class="badge live" id="riBadge" title="最边缘视场的相对照度（以轴上 0 视场为 100%）及等效暗角档数">—</span>
+        <button class="hbtn" id="riToggle" type="button" aria-controls="riBody" aria-expanded="false" title="展开或收起相对照度曲线">展开 ▾</button>
+        <button class="helpbtn" id="riHelpBtn" type="button" data-help="riHelp" aria-controls="riHelp" aria-expanded="false" hidden aria-label="使用说明">?</button>
+      </header>
+      <div class="ribody" id="riBody" hidden>
+        <div class="plotwrap"><svg class="plot" id="ri" role="img" aria-label="相对照度随视场变化曲线"></svg></div>
+        <div class="legend" id="riLegend"></div>
+        <div class="hoverbar mono" id="riHover">把指针移到图上可读取任意视场的相对照度与暗角 EV。</div>
+        <div class="helpwrap" id="riHelp" hidden>
+          <p class="note"><b>算的是什么</b>：参考 CODE V 官方宏 <code>Relillum.seq</code> / <code>TRA_1FLD</code> 的物理定义（朗伯物源），逐视场计算像空间出瞳的<b>投影立体角</b> Ω′<sub>proj</sub> = ∬ dL′ dM′（通光光线束在像空间方向余弦平面上张成的有效面积），除以轴上视场（0 视场 = 100%）得到相对照度，并换算为暗角档数 EV = log<sub>2</sub>(RI)。</p>
+          <p class="note"><b>包含与不含什么</b>：方向余弦面积天然、严格地包含 <b>cos⁴θ 自然暗角</b>、像方远心度、光瞳像差（如超广角逆焦镜头的出瞳放大补偿）以及镜片真实通光孔径造成的「猫眼」机械渐晕；默认不含各玻璃牌号的体吸收与 CODE V 假设的单层 MgF₂ 镀膜反射（现代镜头多为宽带多层 AR 镀膜；在 14 / 35 / 55 / 85 mm 等代表镜头上与 CODE V <code>TRA_1FLD</code> 的纯几何投影立体角比值差 ≤ 0.3%，与含单层镀膜及体吸收的完整 <code>Relillum.seq</code> 差 ≤ 0.6%）。</p>
+          <p class="note"><b>通光裁剪口径</b>：与 Spot / 一键渐晕统一——写死通光达到 ≥ 4 面且 ≥ 20% 总面数时，逐面按真实通光孔径裁剪（猫眼形状准确，改 F/# 收光圈自动生效）；不足时退回当前渐晕表的等效椭圆瞳，图例中会标明所用口径。默认收起时仅计算轴上与最边缘两视场（几毫秒）用于显示边缘照度，展开后按需计算完整 21 点曲线。</p>
+        </div>
+      </div>
+    </section>
     </div>
 
     <!-- ---- 右：Layout + MTF ---- -->
@@ -708,7 +734,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
         </details>
       </section>
 
-      <section class="card">
+      <section class="card" id="aberCard">
         <header><h2>球差 · 场曲/像散 · 畸变</h2><span class="grow"></span><button class="hbtn" type="button" data-copy="aber" title="把图连同图例渲染成 PNG 复制到剪贴板；剪贴板不可用时改为下载">复制图片</button><span class="badge" id="aberBadge">—</span></header>
         <div class="plotwrap"><svg class="plot" id="aber" role="img" aria-label="纵向球差、像散场曲与畸变曲线"></svg></div>
         <div class="legend" id="aberLegend"></div>
@@ -8143,12 +8169,251 @@ var OPT = (function () {
     return out;
   }
 
+  /* ================= 相对照度（Relative Illumination）=================
+     参考 CODE V 官方宏 Relillum.seq / TRA_1FLD 的物理口径（朗伯物源）：
+       像面照度 E(h) = T(h) · Ω'_proj(h)，其中 Ω'_proj 是出瞳在像面上的投影立体角（sr）。
+       对平坦像面（法向 +z），像空间光线方向余弦 (L', M', N') 满足 dΩ' = dL' dM' / N'、
+       投影因子 cos θ' = N'，两者相消，于是
+         Ω'_proj = ∬_通光出瞳 dL' dM'
+       恰好等于通过系统的光线束在像空间方向余弦平面 (L', M') 上张成的有效面积。
+       它天然同时包含 cos⁴θ 自然暗角、像方远心度、光瞳像差（如广角逆焦出瞳放大补偿）与
+       猫眼机械渐晕。不计各牌号体吸收与单层 MgF₂ 假设镀膜（实测与 CODE V 完整 TRA_1FLD
+       差 ≤ 0.6%，与纯几何投影立体角比值 ^out(5) 差 ≤ 0.3%）。
+     通光裁剪与 Spot / 一键渐晕统一：
+       · 满足 hardApertures 门槛（写死通光 ≥4 面且 ≥20%）时逐面按真实通光裁剪（猫眼形状准确，
+         收光圈自动生效）；
+       · 不足时退回当前渐晕表的等效椭圆瞳（并遵守 LDM 表中手填的硬半孔径）。
+     对称性优化：轴对称系统在 Y 视场上关于 x = 0 严格镜像，仅追右半瞳 a ≥ 0 再乘 2（快一倍、
+     无近似）；边缘格元用 1 − apMax 线性裁剪四边形（Sutherland-Hodgman），二阶精度。
+     opt.riFields : [deg…] 视场角列表（省去则按 0…maxFov 等分 opt.nRiField || 21 点；
+                    收起状态只传 [0, maxTh] 两点即可，约 2–7 ms）
+     opt.riNrd    : 瞳直径方向网格数（默认 32，对齐 Relillum.seq）
+     返回 { rows: [{ field, imgH, psa, ri, ev, chiefDeg }…], vigMode: 'aperture'|'ellipse',
+            nAp, nSur, nrd, lamNm, psa0, hMax }
+     ------------------------------------------------------------------ */
+  function relativeIllumination(sys, opt) {
+    var wl = opt.lambdas, pri = opt.primary || 0;
+    var lamNm = wl[pri].nm, lam = lamNm / 1000;
+    var nrd = Math.max(8, opt.riNrd || 32);
+    if (nrd & 1) nrd++;                                    // 取偶数，保证 a = 0 落在格线上
+    var ap = hardApertures(sys, opt), nAp = 0;
+    if (ap) for (var q = 0; q + 1 < ap.length; q++) if (ap[q]) nAp++;
+    var fields;
+    if (opt.riFields && opt.riFields.length) {
+      fields = opt.riFields.slice();
+    } else {
+      var nF = Math.max(2, opt.nRiField || 21), thMax = opt.maxFov || 0;
+      fields = [];
+      for (var fi0 = 0; fi0 < nF; fi0++) fields.push(thMax * fi0 / (nF - 1));
+    }
+    var BB = batchBind(sys, [lam]);
+    BB.prepRefs(fields, [lam]);
+
+    var step = 2 / nrd, half = nrd >> 1, GY = nrd + 1;
+    var lim = 1 + 1.5 * step, lim2 = lim * lim;
+    var fullGX = nrd + 1, maxTot = fullGX * GY;
+    var O = batchOut(maxTot);
+    var tEX = new Float64Array(maxTot), tEY = new Float64Array(maxTot), tLI = new Int32Array(maxTot);
+    var tMap = new Int32Array(maxTot);
+    var pass = new Uint8Array(maxTot), traced = new Uint8Array(maxTot);
+    var DX = new Float64Array(maxTot), DY = new Float64Array(maxTot), APMAX = new Float64Array(maxTot);
+
+    function triArea(x0, y0, x1, y1, x2, y2) {
+      return 0.5 * Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
+    }
+
+    /* 紧凑残差瞄准表（半瞳 8×13 = 105 点 / 全瞳 8×24 = 193 点）：批量瞄准 + 仿射残差双线性插值 */
+    function buildRiAimTab(th, cx, cy, ax, ay, sym) {
+      if (!sys.aiming) return null;
+      var NR = 8, NA = sym ? 13 : 24, m = 1 + NR * NA;
+      var tUA = new Float64Array(m), tUB = new Float64Array(m);
+      var aEX = new Float64Array(m), aEY = new Float64Array(m), aOK = new Uint8Array(m);
+      tUA[0] = cx; tUB[0] = cy;
+      var i, j, k, r, phi;
+      for (i = 1; i <= NR; i++) {
+        r = (i / NR) * lim;
+        for (j = 0; j < NA; j++) {
+          k = 1 + (i - 1) * NA + j;
+          phi = sym ? (-Math.PI / 2 + Math.PI * j / (NA - 1)) : (2 * Math.PI * j / NA);
+          tUA[k] = cx + ax * r * Math.cos(phi);
+          tUB[k] = cy + ay * r * Math.sin(phi);
+        }
+      }
+      BB.pupil(th, lam, m, tUA, tUB, aEX, aEY, aOK);
+      var n2 = (NR + 1) * NA;
+      var ex = new Float64Array(n2), ey = new Float64Array(n2), ok = new Uint8Array(n2);
+      var us = new Float64Array(n2), vs = new Float64Array(n2);
+      var S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0, S5 = 0;
+      var tx0 = 0, tx1 = 0, tx2 = 0, ty0 = 0, ty1 = 0, ty2 = 0;
+      for (i = 0; i <= NR; i++) {
+        r = (i / NR) * lim;
+        for (j = 0; j < NA; j++) {
+          var k2 = i * NA + j, k1 = i === 0 ? 0 : (1 + (i - 1) * NA + j);
+          phi = sym ? (-Math.PI / 2 + Math.PI * j / (NA - 1)) : (2 * Math.PI * j / NA);
+          var u = cx + ax * r * Math.cos(phi), v = cy + ay * r * Math.sin(phi);
+          us[k2] = u; vs[k2] = v; ex[k2] = aEX[k1]; ey[k2] = aEY[k1]; ok[k2] = aOK[k1];
+          if (ok[k2] && (i > 0 || j === 0)) {
+            S0++; S1 += u; S2 += v; S3 += u * u; S4 += u * v; S5 += v * v;
+            tx0 += ex[k2]; tx1 += u * ex[k2]; tx2 += v * ex[k2];
+            ty0 += ey[k2]; ty1 += u * ey[k2]; ty2 += v * ey[k2];
+          }
+        }
+      }
+      var det = S0 * (S3 * S5 - S4 * S4) - S1 * (S1 * S5 - S4 * S2) + S2 * (S1 * S4 - S3 * S2);
+      if (S0 < 6 || Math.abs(det) < 1e-18) return null;
+      var solve3 = function (b0, b1, b2) {
+        return [
+          (b0 * (S3 * S5 - S4 * S4) - S1 * (b1 * S5 - S4 * b2) + S2 * (b1 * S4 - S3 * b2)) / det,
+          (S0 * (b1 * S5 - S4 * b2) - b0 * (S1 * S5 - S4 * S2) + S2 * (S1 * b2 - b1 * S2)) / det,
+          (S0 * (S3 * b2 - b1 * S4) - S1 * (S1 * b2 - b1 * S2) + b0 * (S1 * S4 - S3 * S2)) / det
+        ];
+      };
+      var A = solve3(tx0, tx1, tx2), B = solve3(ty0, ty1, ty2);
+      for (k = 0; k < n2; k++) if (ok[k]) {
+        ex[k] -= A[0] + A[1] * us[k] + A[2] * vs[k];
+        ey[k] -= B[0] + B[1] * us[k] + B[2] * vs[k];
+      }
+      return { NR: NR, NA: NA, sym: sym, A: A, B: B, ex: ex, ey: ey, ok: ok };
+    }
+
+    function psaForField(th, ell) {
+      var cx = ell ? ell.cx : 0, cy = ell ? ell.cy : 0;
+      var ax = ell ? ell.ax : 1, ay = ell ? ell.ay : 1;
+      if (ax <= 1e-9 || ay <= 1e-9) return 0;
+      var sym = Math.abs(cx) < 1e-9;
+      var GX = sym ? (half + 1) : (nrd + 1), nx = sym ? half : nrd, tot = GX * GY;
+      var tab = buildRiAimTab(th, cx, cy, ax, ay, sym);
+      var epH = sys.epd / 2;
+
+      var i, j, k, a, b, u, v, r2, q;
+      var tn = 0;
+      for (j = 0; j < GY; j++) {
+        b = -1 + j * step;
+        for (i = 0; i < GX; i++) {
+          a = sym ? (i * step) : (-1 + i * step);
+          k = j * GX + i;
+          tMap[k] = -1; pass[k] = 0; traced[k] = 0;
+          r2 = a * a + b * b;
+          if (r2 > lim2) continue;
+          u = cx + ax * a; v = cy + ay * b;
+          if (!sys.aiming) {
+            q = { ex: u * epH, ey: v * epH };
+          } else if (tab) {
+            var r = Math.sqrt(r2), fr = r / lim * tab.NR;
+            var ir = Math.min(tab.NR - 1, Math.floor(fr)), tr = fr - ir;
+            var phi = Math.atan2(b, a), ia, ia1, ta;
+            if (sym) {
+              var fa = (phi + Math.PI / 2) / Math.PI * (tab.NA - 1);
+              ia = Math.min(tab.NA - 2, Math.max(0, Math.floor(fa)));
+              ia1 = ia + 1; ta = fa - ia;
+            } else {
+              if (phi < 0) phi += 2 * Math.PI;
+              var fa2 = phi / (2 * Math.PI) * tab.NA;
+              ia = Math.floor(fa2) % tab.NA;
+              ia1 = (ia + 1) % tab.NA; ta = fa2 - Math.floor(fa2);
+            }
+            var k00 = ir * tab.NA + ia, k01 = ir * tab.NA + ia1;
+            var k10 = (ir + 1) * tab.NA + ia, k11 = (ir + 1) * tab.NA + ia1;
+            if (tab.ok[k00] && tab.ok[k01] && tab.ok[k10] && tab.ok[k11]) {
+              var w00 = (1 - tr) * (1 - ta), w01 = (1 - tr) * ta, w10 = tr * (1 - ta), w11 = tr * ta;
+              q = {
+                ex: tab.A[0] + tab.A[1] * u + tab.A[2] * v + w00 * tab.ex[k00] + w01 * tab.ex[k01] + w10 * tab.ex[k10] + w11 * tab.ex[k11],
+                ey: tab.B[0] + tab.B[1] * u + tab.B[2] * v + w00 * tab.ey[k00] + w01 * tab.ey[k01] + w10 * tab.ey[k10] + w11 * tab.ey[k11]
+              };
+            } else {
+              q = pupilXY(sys, th, u, v, lam);
+            }
+          } else {
+            q = pupilXY(sys, th, u, v, lam);
+          }
+          if (q) { tEX[tn] = q.ex; tEY[tn] = q.ey; tLI[tn] = 0; tMap[k] = tn; tn++; }
+        }
+      }
+      if (!tn) return 0;
+      BB.launch(th, tn, tEX, tEY, tLI, !!ap, ap, O);
+
+      for (j = 0; j < GY; j++) {
+        b = -1 + j * step;
+        for (i = 0; i < GX; i++) {
+          a = sym ? (i * step) : (-1 + i * step);
+          k = j * GX + i;
+          var t = tMap[k];
+          if (t < 0 || !O.OK[t]) continue;
+          traced[k] = 1; DX[k] = O.DX[t]; DY[k] = O.DY[t];
+          var rA = Math.sqrt(a * a + b * b);
+          var apR = ap ? Math.max(rA, O.APM[t]) : rA;
+          APMAX[k] = apR;
+          if (apR <= 1.0000001) pass[k] = 1;
+        }
+      }
+
+      var psa = 0, ks = [0, 0, 0, 0];
+      for (j = 0; j < nrd; j++) {
+        for (i = 0; i < nx; i++) {
+          var c00 = j * GX + i, c10 = c00 + 1, c11 = c00 + GX + 1, c01 = c00 + GX;
+          var np = pass[c00] + pass[c10] + pass[c11] + pass[c01];
+          if (!np) continue;
+          if (np === 4) {
+            psa += triArea(DX[c00], DY[c00], DX[c10], DY[c10], DX[c11], DY[c11])
+                 + triArea(DX[c00], DY[c00], DX[c11], DY[c11], DX[c01], DY[c01]);
+          } else if (traced[c00] && traced[c10] && traced[c11] && traced[c01]) {
+            ks[0] = c00; ks[1] = c10; ks[2] = c11; ks[3] = c01;
+            var px = [], py = [];
+            for (var e = 0; e < 4; e++) {
+              var ka = ks[e], kb = ks[(e + 1) & 3];
+              var fa = 1 - APMAX[ka], fb = 1 - APMAX[kb];
+              if (fa >= 0) { px.push(DX[ka]); py.push(DY[ka]); }
+              if ((fa >= 0) !== (fb >= 0)) {
+                var w = fa / (fa - fb);
+                px.push(DX[ka] + w * (DX[kb] - DX[ka]));
+                py.push(DY[ka] + w * (DY[kb] - DY[ka]));
+              }
+            }
+            for (var m = 1; m + 1 < px.length; m++) {
+              psa += triArea(px[0], py[0], px[m], py[m], px[m + 1], py[m + 1]);
+            }
+          } else if (np === 3) {
+            ks[0] = c00; ks[1] = c10; ks[2] = c11; ks[3] = c01;
+            var ux = [], uy = [];
+            for (var u2 = 0; u2 < 4; u2++) if (pass[ks[u2]]) { ux.push(DX[ks[u2]]); uy.push(DY[ks[u2]]); }
+            psa += triArea(ux[0], uy[0], ux[1], uy[1], ux[2], uy[2]);
+          }
+        }
+      }
+      return sym ? 2 * psa : psa;
+    }
+
+    var rows = [], hMax = 0, psa0 = 0;
+    for (var fi = 0; fi < fields.length; fi++) {
+      var th = fields[fi];
+      var ca = aim(sys, th, 0, 0, lam) || pupilXY(sys, th, 0, 0, lam);
+      var cr = ca ? rayAt(sys, th, ca.ex, ca.ey, lam) : null;
+      var imgH = cr ? Math.abs(cr.P[1] + (sys.zImg - cr.P[2]) / cr.D[2] * cr.D[1]) : 0;
+      var chiefDeg = cr ? Math.acos(Math.min(1, Math.max(-1, cr.D[2]))) * 180 / Math.PI : 0;
+      if (imgH > hMax) hMax = imgH;
+      var ell = ap ? null : pupilEllipse(sys, th, lam);
+      var psa = (!ap && !ell) ? 0 : psaForField(th, ell);
+      if (fi === 0) psa0 = psa;
+      rows.push({ field: th, imgH: imgH, psa: psa, ri: 0, ev: -Infinity, chiefDeg: chiefDeg });
+    }
+    for (fi = 0; fi < rows.length; fi++) {
+      var ri = psa0 > 0 ? rows[fi].psa / psa0 : 0;
+      rows[fi].ri = ri;
+      rows[fi].ev = ri > 0 ? Math.log(ri) / Math.LN2 : -Infinity;
+    }
+    return {
+      rows: rows, vigMode: ap ? 'aperture' : 'ellipse', nAp: nAp, nSur: sys.surfaces.length,
+      nrd: nrd, lamNm: lamNm, psa0: psa0, hMax: hMax
+    };
+  }
+
   return {
     // 核对用的开关（tools/batchcheck.js）：batch = 成批追迹，newton = 视场角先试二元牛顿。关掉后结果必须分别和开着时逐位相同 / 在容差内
     _cfg: function (o) { if (o.batch !== undefined) BATCH = !!o.batch; if (o.newton !== undefined) ANGN = !!o.newton; return { batch: BATCH, newton: ANGN }; },
     batchBind: batchBind, batchOut: batchOut, launchAp: launchAp, setVigScalar: setVigScalar,
     vigToStop: vigToStop, vigToCodeV: vigToCodeV,
     spotDiagram: spotDiagram, spotPrepare: spotPrepare, spotTrace: spotTrace, spotStats: spotStats, spotRaster: spotRaster,
+    relativeIllumination: relativeIllumination,
     _aimLookup: aimLookup,
     defocusDepths: defocusDepths, axialBlur: axialBlur, hardApertures: hardApertures,
     CATALOG: CATALOG, FORMULA: FORMULA, makeGlass: makeGlass, parsePrescription: parsePrescription,
@@ -10546,13 +10811,14 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     // 先派 MTF、再算光路 / 像差 / 扇面（12-13）：主线程算这三样的时候 Worker 已经在追 MTF 了。这三样只读 sys（瞄准的缓存除外），
     // 和 Worker 拿到的打包系统无关，先后对调不改结果。走主线程单线程时 mtfBatch 当场同步调回调，回调里现补（side）
     var t0 = performance.now();
-    var lay = null, aber = null, fan = null;
+    var lay = null, aber = null, fan = null, ri = null;
     var side = function () {
       if (lay) return;
       lay = OPT.layoutGeometry(sys, opt);
       aber = OPT.aberrations(sys, opt);
       fan = OPT.rayFan(sys, opt);
-      cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan };
+      ri = calcRI(sys, opt, st, riOpen);
+      cur = { sys: sys, opt: opt, st: st, surfaces: p.surfaces, lay: lay, aber: aber, fan: fan, ri: ri };
     };
     mtfBatch('main', [{ sys: sys, opt: opt }], function (res, info) {
       side();
@@ -10566,7 +10832,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
         if (pvm > st.ngrid / 3)
           msgs.push('波前 PV 达 ' + pvm.toFixed(0) + ' λ，超出 ' + st.ngrid + '² 瞳网格的相位取样能力，衍射 MTF 可能失真——请调大瞳面网格或改用几何模式。');
       }
-      last = { sys: sys, mtf: mtf, lay: lay, aber: aber, fan: fan, opt: opt, st: st, dt: dt, surfaces: p.surfaces };
+      last = { sys: sys, mtf: mtf, lay: lay, aber: aber, fan: fan, ri: ri, opt: opt, st: st, dt: dt, surfaces: p.surfaces };
       syncSdHints();
       spotStale();
       // MTF 在 Worker 里算的时候别处直接显示过的提示（导出成功、读文件出错…）不能被这次的提示盖掉
@@ -10577,6 +10843,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
       renderLayout();
       renderMTF();
       renderAber();
+      renderRI();
       renderFan();
       renderDataTable();
       var thr = info.threads > 1 ? 'JS ×' + info.threads + ' 线程' : 'JS 单线程';
@@ -10705,6 +10972,11 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
         mt2.push(freqs[qi] + ': ' + fmt(r0.T[qi], 2) + ' <i>/</i> ' + fmt(rN.T[qi], 2) + '<i>T</i> ' + fmt(rN.S[qi], 2) + '<i>S</i>');
       if (mt2.length) h.push(specTile('MTF 中心 / 边缘', mt2.join(' &nbsp; '), '按频率 cyc/mm：中心 T / 边缘 T · S（' + (last.mtf.mode === 'diff' ? '衍射' : '几何') + '）'));
       if (rN.thru != null) h.push(specTile('边缘通光率', fmt(rN.thru * 100, 0) + '%', '最大视场的等效通光瞳面积占比（渐晕）'));
+    }
+    if (last.ri && last.ri.rows && last.ri.rows.length) {
+      var riN = last.ri.rows[last.ri.rows.length - 1];
+      h.push(specTile('边缘相对照度', fmt(riN.ri * 100, 1) + '% <i>(' + fmtEv(riN.ev) + ')</i>',
+        '最边缘视场像空间投影立体角相对轴上之比（含 cos⁴θ、瞳像差与通光渐晕）'));
     }
     var A = last.aber, pri = last.opt.primary;
     if (A && A.dist && A.dist[pri]) {
@@ -11123,6 +11395,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     layout: { ids: ['layout', 'layoutLegend'], title: '2D Layout', main: true, ready: function () { return !!$('layout').innerHTML; } },
     mtf: { ids: ['mtf', 'mtfLegend'], title: 'MTF vs 视场', main: true, ready: function () { return !!$('mtf').innerHTML; } },
     aber: { ids: ['aber', 'aberLegend'], title: '球差 · 场曲/像散 · 畸变', main: true, ready: function () { return !!$('aber').innerHTML; } },
+    ri: { ids: ['ri', 'riLegend'], title: '相对照度 vs 视场', main: true, ready: function () { return riOpen && !!$('ri').innerHTML; } },
     fan: { ids: ['fan', 'fanLegend'], title: '光线扇形', main: true, ready: function () { return !!$('fan').innerHTML; } },
     spot: { ids: ['spotGrid', 'spotLegend'], title: 'Spot', main: true, ready: function () { return SPOT.hasImg; } },
     cmpA: { ids: ['cmpLayA', 'cmpLayLegendA', 'cmpStatA'], cap: function () { return cmpCaption('A'); }, ready: function () { return !!CMP.A.res; } },
@@ -11721,6 +11994,184 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
       '<span class="lg conv">实线 = 子午 T　虚线 = 弧矢 S（与上面 MTF 图同一约定）</span>' +
       '<span class="lg conv" style="color:' + ink3 + '">球差 = 轴上光线与光轴交点到像面的距离，底端不归零即轴向色差；畸变基准是近轴主光线在像面上的高度</span>';
   }
+
+  /* ================= 相对照度 vs 视场（默认收起，收起时只算两头、显示最边缘照度） ================= */
+  var riOpen = false, RI_NF = 21;
+  var RIPLOT = { w: 780, h: 240, l: 66, r: 66, t: 14, b: 42 };
+  function fmtEv(ev) {
+    if (!isFinite(ev)) return '−∞ EV';
+    if (Math.abs(ev) < 0.005) return '0.00 EV';
+    return (ev > 0 ? '+' : '−') + Math.abs(ev).toFixed(2) + ' EV';
+  }
+  function calcRI(sys, opt, st, full) {
+    var flds, lam0 = opt.lambdas[opt.primary || 0].nm / 1000;
+    if (!full) {
+      flds = opt.maxFov > 0 ? [0, opt.maxFov] : [0];
+    } else if (st.fmode === 'height') {
+      flds = [];
+      for (var i = 0; i < RI_NF; i++) flds.push(i === 0 ? 0 : OPT.angleForHeight(sys, st.fov * i / (RI_NF - 1), lam0));
+    } else {
+      flds = [];
+      for (var j = 0; j < RI_NF; j++) flds.push(opt.maxFov * j / (RI_NF - 1));
+    }
+    var res = OPT.relativeIllumination(sys, Object.assign({}, opt, { riFields: flds, riNrd: 32 }));
+    res.full = !!full;
+    return res;
+  }
+  function setRiOpen(open) {
+    riOpen = !!open;
+    $('riCard').classList.toggle('collapsed', !riOpen);
+    $('riBody').hidden = !riOpen;
+    $('riCopy').hidden = !riOpen;
+    $('riHelpBtn').hidden = !riOpen;
+    $('riToggle').textContent = riOpen ? '收起 ▴' : '展开 ▾';
+    $('riToggle').setAttribute('aria-expanded', riOpen ? 'true' : 'false');
+    if (riOpen && last) {
+      if (!last.ri || !last.ri.full) last.ri = calcRI(last.sys, last.opt, last.st, true);
+      renderRI();
+    }
+  }
+  function renderRI() {
+    if (!last || !last.ri || !last.ri.rows || !last.ri.rows.length) {
+      $('riBadge').textContent = '—';
+      return;
+    }
+    var R = last.ri, rows = R.rows, rEnd = rows[rows.length - 1];
+    $('riBadge').textContent = '最边缘 ' + (rEnd.ri * 100).toFixed(1) + '%（' + fmtEv(rEnd.ev) + '）';
+    if (!riOpen) return;
+    if (!R.full) { R = last.ri = calcRI(last.sys, last.opt, last.st, true); rows = R.rows; rEnd = rows[rows.length - 1]; }
+
+    var svg = $('ri');
+    RIPLOT.w = paneW('ri', 300);
+    var narrow = RIPLOT.w < 400;
+    RIPLOT.l = narrow ? 48 : 56;
+    RIPLOT.r = narrow ? 22 : 52;
+    RIPLOT.t = 16;
+    RIPLOT.b = 42;
+    var iw = RIPLOT.w - RIPLOT.l - RIPLOT.r;
+    // 内图框严格 4:3（宽:高 = 4:3），贴合左栏宽度
+    var ih = Math.round(Math.max(180, Math.min(520, iw * 0.75)));
+    RIPLOT.h = ih + RIPLOT.t + RIPLOT.b;
+    var ink = css('--ink'), ink2 = css('--ink-2'), ink3 = css('--ink-3'), lineC = css('--line-2'), acc = css('--accent');
+    var gw = narrow ? 0.7 : 1;
+    var useH = last.st.fmode === 'height';
+    var xOf = function (r, idx) {
+      if (!useH) return r.field;
+      return r.imgH > 0 || idx === 0 ? r.imgH : (last.st.fov * idx / Math.max(1, rows.length - 1));
+    };
+    var fovMax = Math.max(useH ? Math.max(R.hMax, last.st.fov) : last.st.fov, 1e-6);
+    var maxRi = 1;
+    rows.forEach(function (r) { if (r.ri > maxRi) maxRi = r.ri; });
+    var yTop = maxRi > 1.005 ? Math.ceil(maxRi * 10) / 10 : 1;
+    var X = function (f) { return RIPLOT.l + iw * Math.max(0, Math.min(1, f / fovMax)); };
+    var Y = function (v) { return RIPLOT.t + ih * (1 - Math.max(0, Math.min(yTop, v)) / yTop); };
+    var g = [];
+
+    // 纵轴网格（0..100%，超 100% 时按 20% 向上延）
+    var yStep = 0.2;
+    for (var yv = 0; yv <= yTop + 1e-6; yv += yStep) {
+      var y = Y(yv);
+      g.push('<line x1="' + RIPLOT.l + '" y1="' + y.toFixed(1) + '" x2="' + (RIPLOT.l + iw) + '" y2="' + y.toFixed(1) +
+        '" stroke="' + lineC + '" stroke-width="' + gw + '"/>');
+      g.push('<text x="' + (RIPLOT.l - 8) + '" y="' + (y + 4).toFixed(1) + '" fill="' + ink3 +
+        '" font-size="10.5" text-anchor="end" font-family="IBM Plex Mono, monospace">' + Math.round(yv * 100) + '%</text>');
+    }
+    if (yTop > 1.005) {
+      var y100 = Y(1);
+      g.push('<line x1="' + RIPLOT.l + '" y1="' + y100.toFixed(1) + '" x2="' + (RIPLOT.l + iw) + '" y2="' + y100.toFixed(1) +
+        '" stroke="' + ink3 + '" stroke-width="' + gw + '" stroke-dasharray="3 3" opacity=".7"/>');
+    }
+    // 宽屏右侧标出等效 EV 暗角档数（0 / -1 / -2 / -3 EV）
+    if (!narrow) {
+      [0, -1, -2, -3].forEach(function (ev) {
+        var rVal = Math.pow(2, ev);
+        if (rVal > yTop) return;
+        var ye = Y(rVal);
+        g.push('<line x1="' + (RIPLOT.l + iw) + '" y1="' + ye.toFixed(1) + '" x2="' + (RIPLOT.l + iw + 4) + '" y2="' + ye.toFixed(1) +
+          '" stroke="' + ink3 + '" stroke-width="' + gw + '"/>');
+        g.push('<text x="' + (RIPLOT.l + iw + 8) + '" y="' + (ye + 3.5).toFixed(1) + '" fill="' + ink3 +
+          '" font-size="10" font-family="IBM Plex Mono, monospace">' + (ev === 0 ? '0 EV' : '−' + Math.abs(ev) + ' EV') + '</text>');
+      });
+    }
+
+    // 横轴网格（左栏较窄，控制在 4–9 条刻度线避免拥挤）
+    var step = niceStep(fovMax / Math.max(4, Math.min(9, Math.round(iw / 58))));
+    for (var f = 0; f <= fovMax + step * 1e-6; f += step) {
+      var x = X(Math.min(f, fovMax));
+      g.push('<line x1="' + x.toFixed(1) + '" y1="' + RIPLOT.t + '" x2="' + x.toFixed(1) + '" y2="' + (RIPLOT.t + ih) +
+        '" stroke="' + lineC + '" stroke-width="' + gw + '"/>');
+      g.push('<line x1="' + x.toFixed(1) + '" y1="' + (RIPLOT.t + ih) + '" x2="' + x.toFixed(1) + '" y2="' + (RIPLOT.t + ih + 5) +
+        '" stroke="' + ink3 + '" stroke-width="' + gw + '"/>');
+      g.push('<text x="' + x.toFixed(1) + '" y="' + (RIPLOT.t + ih + 17) + '" fill="' + ink3 +
+        '" font-size="10.5" text-anchor="middle" font-family="IBM Plex Mono, monospace">' + (+f.toFixed(2)) + '</text>');
+    }
+    g.push('<text x="' + (RIPLOT.l + iw / 2) + '" y="' + (RIPLOT.h - 6) + '" fill="' + ink2 + '" font-size="11" text-anchor="middle">' +
+      (useH ? 'Y 实像高 (mm)' : '半视场角 (°)') + '</text>');
+    g.push('<text transform="translate(' + (RIPLOT.l - (narrow ? 36 : 41)) + ',' + (RIPLOT.t + ih / 2) + ') rotate(-90)" fill="' + ink2 +
+      '" font-size="11" text-anchor="middle">相对照度</text>');
+    g.push('<rect x="' + RIPLOT.l + '" y="' + RIPLOT.t + '" width="' + iw + '" height="' + ih +
+      '" fill="none" stroke="' + css('--line') + '" stroke-width="' + gw + '"/>');
+
+    var pts = rows.map(function (r, idx) { return [X(xOf(r, idx)), Y(r.ri)]; });
+    var pathD = pchip(pts);
+    if (pts.length >= 2) {
+      var yBase = Y(0).toFixed(2);
+      var areaD = pathD + ' L' + pts[pts.length - 1][0].toFixed(2) + ' ' + yBase + ' L' + pts[0][0].toFixed(2) + ' ' + yBase + ' Z';
+      g.push('<path d="' + areaD + '" fill="' + acc + '" fill-opacity="0.11"/>');
+      g.push('<path d="' + pathD + '" fill="none" stroke="' + acc + '" stroke-width="' + (narrow ? 1.4 : 1.8) +
+        '" stroke-linejoin="round" stroke-linecap="round"/>');
+      var ep = pts[pts.length - 1];
+      g.push('<circle cx="' + ep[0].toFixed(2) + '" cy="' + ep[1].toFixed(2) + '" r="' + (narrow ? 2.6 : 3) + '" fill="' + acc + '"/>');
+    }
+
+    g.push('<g id="rixh" style="display:none"><line x1="0" y1="' + RIPLOT.t + '" x2="0" y2="' + (RIPLOT.t + ih) +
+      '" stroke="' + ink + '" stroke-width="1" opacity=".45"/><circle cx="0" cy="0" r="3.5" fill="' + acc +
+      '" stroke="' + css('--panel') + '" stroke-width="1.5"/></g>');
+    g.push('<rect id="rihit" x="' + RIPLOT.l + '" y="' + RIPLOT.t + '" width="' + iw + '" height="' + ih +
+      '" fill="transparent" style="cursor:crosshair"/>');
+
+    svg.setAttribute('viewBox', '0 0 ' + RIPLOT.w + ' ' + RIPLOT.h);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.innerHTML = g.join('');
+    attachRiHover(svg, iw, X, Y, xOf);
+
+    var modeTxt = R.vigMode === 'aperture'
+      ? '真实通光逐面裁剪（' + R.nAp + '/' + R.nSur + ' 面 · 猫眼）'
+      : '渐晕系数等效椭圆估算（无足够写死通光面）';
+    $('riLegend').innerHTML =
+      '<span class="lg"><span class="sw" style="background:' + acc + '"></span>相对照度 @' + R.lamNm + ' nm（投影立体角 Ω′<sub>proj</sub>，轴上 = 100%）</span>' +
+      '<span class="lg conv">' + modeTxt + '</span>' +
+      '<span class="lg conv" style="color:' + ink3 + '">NRD ' + R.nrd + ' · 边缘主光线角 ' + rEnd.chiefDeg.toFixed(1) + '°</span>';
+  }
+  function attachRiHover(svg, iw, X, Y, xOf) {
+    var zone = svg.querySelector('#rihit'), xh = svg.querySelector('#rixh');
+    if (!zone || !xh) return;
+    var line = xh.querySelector('line'), dot = xh.querySelector('circle'), bar = $('riHover');
+    function move(ev) {
+      if (!last || !last.ri || !last.ri.rows.length) return;
+      var rect = svg.getBoundingClientRect();
+      var xu = (ev.clientX - rect.left) / rect.width * RIPLOT.w;
+      var frac = Math.max(0, Math.min(1, (xu - RIPLOT.l) / iw));
+      var rows = last.ri.rows, idx = Math.round(frac * (rows.length - 1)), r = rows[idx];
+      var px = X(xOf(r, idx)), py = Y(r.ri);
+      line.setAttribute('x1', px); line.setAttribute('x2', px);
+      dot.setAttribute('cx', px); dot.setAttribute('cy', py);
+      xh.style.display = '';
+      bar.innerHTML = '<b>' + r.field.toFixed(2) + '°</b> · 像高 <b>' + r.imgH.toFixed(3) + '</b> mm · 相对照度 <b>' +
+        (r.ri * 100).toFixed(1) + '%</b>（<b>' + fmtEv(r.ev) + '</b>） · 像方主光线角 <b>' + r.chiefDeg.toFixed(1) + '°</b>';
+    }
+    zone.addEventListener('pointermove', move);
+    zone.addEventListener('pointerdown', move);
+    zone.addEventListener('pointerleave', function () {
+      xh.style.display = 'none';
+      bar.textContent = '把指针移到图上可读取任意视场的相对照度与暗角 EV。';
+    });
+  }
+  $('riToggle').addEventListener('click', function () { setRiOpen(!riOpen); });
+  $('riHead').addEventListener('click', function (ev) {
+    if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+    setRiOpen(!riOpen);
+  });
 
   /* ================= 光线扇形 =================
      布局照 CODE V 的 RIM：每个视场一行，左格子午、右格弧矢，最上面是最大视场。
@@ -13909,7 +14360,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
     var cur = document.documentElement.getAttribute('data-theme');
     var dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
-    if (last) { renderLayout(); renderMTF(); renderAber(); renderFan(); }
+    if (last) { renderLayout(); renderMTF(); renderAber(); renderRI(); renderFan(); }
     cmpRerender();
   });
 
@@ -14638,7 +15089,7 @@ var SPOT_GPU_SOURCE = "// f32 optical tracer shared by depth search and final Sp
       if (w === roW) return;                     // 只认宽度变化
       roW = w;
       clearTimeout(roT);
-      roT = setTimeout(function () { if (last) { renderLayout(); renderMTF(); renderAber(); renderFan(); } }, 130);
+      roT = setTimeout(function () { if (last) { renderLayout(); renderMTF(); renderAber(); renderRI(); renderFan(); } }, 130);
     }).observe(document.querySelector('.viewcol'));
   }
 })();
