@@ -277,7 +277,7 @@ var LENSIO = (function () {
        XFLN / YFLN          视场值；VDXN/VDYN 偏心、VCXN/VCYN 压缩 → 渐晕椭圆
        WAVM i λµm 权重；PWAV 主波长序号
        SURF n { TYPE, CURV, DISZ, GLAS, CONI, DIAM, PARM i, STOP, FLAP/SQAP }
-       多重结构：MNUM n；LTTL 0 c "名"；THIC s c v；APER p c v；FVCY/FVDY/FVCX/FVDX f c v
+       多重结构：MNUM n；LTTL 0 c "名"；THIC s c v；SATP 0 c t；APER p c v；FVCY/FVDY/FVCX/FVDX f c v
                 CRVT s c v；GLSS s c "名"；PRAM 参数 c v
      Zemax 偶次非球面 PARM1..8 = r² r⁴ r⁶ r⁸ r¹⁰ r¹² r¹⁴ r¹⁶，本页模型没有 r² 项
      ------------------------------------------------------------------ */
@@ -363,7 +363,7 @@ var LENSIO = (function () {
       else if (k === 'PWAV') pwav = +tk[1];
       else if (k === 'MNUM') mnum = +tk[1];
       else if (k === 'LTTL') { var m = /"([^"]*)"/.exec(ln); ltt[+tk[2]] = m ? m[1] : ('Z' + tk[2]); }
-      else if (/^(THIC|APER|CRVT|GLSS|FVCY|FVDY|FVCX|FVDX|FVAN|PRAM|SDIA|YFIE|XFIE)$/.test(k)) {
+      else if (/^(THIC|APER|SATP|CRVT|GLSS|FVCY|FVDY|FVCX|FVDX|FVAN|PRAM|SDIA|YFIE|XFIE)$/.test(k)) {
         var q = /"([^"]*)"/.exec(ln);
         mce.push({ op: k, p: +tk[1], c: +tk[2], v: num(tk[3]), s: q ? q[1] : '' });
       }
@@ -444,9 +444,10 @@ var LENSIO = (function () {
       // 硬光阑只认「固定」的通光（FLAP 或 DIAM 打了 fixed 标记）
       var apHard = s.ap || (s.diamFix ? s.diam : 0);
       if (apHard) { hasAp = true; if (!(vcy.length || vcx.length)) r.sd = fmt(apHard); }
-      // 孔径按「光阑半口径浮动」定义时（无 FNUM / ENPD），光阑面的半口径就是孔径本身，
+      // 孔径按「光阑半口径浮动」定义时（无 FNUM / ENPD，或 MCE SATP=3），光阑面的半口径就是孔径本身，
       // 必须写进这一行——光阑面不会渐晕自己，所以不受上面「有渐晕系数就不导硬光阑」那条限制。
-      if (s.isStop && !fnum && !enpd && (s.ap || s.diam)) r.sd = fmt(s.ap || s.diam);
+      var hasSatpStop = mce.some(function (e) { return e.op === 'SATP' && Math.round(e.v) === 3; });
+      if (s.isStop && ((!fnum && !enpd) || hasSatpStop) && (s.ap || s.diam)) r.sd = fmt(s.ap || s.diam);
       // 画图半口径另存一份：自动算出来的 DIAM 也要，它就是 Zemax 画图时用的镜片外形。
       // 不留这个，光路图只能靠光线包络反推半径，近摄结构会把强曲率面推到插进邻面里。
       (out.sdDraw = out.sdDraw || [])[out.rows.length] = (s.ap || s.diam) || null;
@@ -575,6 +576,8 @@ var LENSIO = (function () {
           (z.RDY[e.p] = z.RDY[e.p] || [])[ci] = (e.v && Math.abs(e.v) > 1e-14) ? 1 / e.v : 0;
         } else if (e.op === 'APER') {
           (z.FNO = z.FNO || [])[ci] = e.v;
+        } else if (e.op === 'SATP') {
+          (z.SATP = z.SATP || [])[ci] = Math.round(e.v);
         } else if (/^FV(CY|DY|CX|DX)$/.test(e.op)) {
           (z._fv = z._fv || {});
           (z._fv[e.op] = z._fv[e.op] || {});
@@ -682,8 +685,26 @@ var LENSIO = (function () {
       return [{ title: sq.title || '单结构', thi: {}, rdy: {}, fno: null, obj: null, vig: sq.vig }];
     }
     var list = [], i;
+    var baseAp = sq.fno ? (sq.fnoInf ? 'fnoinf' : 'fno') : (sq.epd ? 'epd' : (sq.floatStop ? 'stop' : 'fno'));
+    var satpMap = { 0: 'epd', 1: 'fnoinf', 3: 'stop', 4: 'fno' };
+    var apList = null;
+    if (z.SATP && z.SATP.length) {
+      var unsup = [];
+      apList = [];
+      for (i = 0; i < n; i++) {
+        var sc = z.SATP[i];
+        if (sc == null) apList[i] = baseAp;
+        else if (satpMap[sc]) apList[i] = satpMap[sc];
+        else { apList[i] = baseAp; if (unsup.indexOf(sc) < 0) unsup.push(sc); }
+      }
+      if (unsup.length) sq.warn.push('多重结构 SATP 含暂不支持的孔径类型码 (' + unsup.join(', ') + ')，已沿用文件头孔径模式。');
+      // 全部结构 SATP 一致且等于文件头模式时不必写 c.apmode（保持旧镜头 JSON 逐字节不变）
+      if (apList.every(function (m) { return m === baseAp; })) apList = null;
+      else sq._satpMode0 = apList[0];
+    }
     for (i = 0; i < n; i++) {
       var c = { title: (z.tit && z.tit[i]) || ('Z' + (i + 1)), thi: {}, rdy: {}, fno: null, obj: null, vig: null };
+      if (apList) c.apmode = apList[i];
       if (z.FNO && z.FNO[i] != null) c.fno = z.FNO[i];
       else if (!sq.fno && z.EPD && z.EPD[i] != null) c.fno = z.EPD[i];     // 孔径按入瞳直径定（EPD）时，fno 一栏装的就是入瞳直径
       ['THI', 'RDY'].forEach(function (op) {
@@ -803,6 +824,7 @@ var LENSIO = (function () {
     }
     L.vigH = (s.vig && s.vig.vuy && s.fields && s.fields.length === s.vig.vuy.length) ? s.fields.slice() : null;
     L.cfgs = cfgsFrom(s);
+    if (s._satpMode0) L.apmode = s._satpMode0;
     /* 渐晕系数是在哪套归一化瞳坐标下写的 —— 由文件里的光线瞄准开关 (RAIM) 决定。
        关瞄准 (RAIM 模式 0)：坐标在近轴入瞳上；开了 (1 近轴 / 2 实光线)：在光阑上。
        本页一律按光阑坐标算（见 optics.js 的说明），所以 'ep' 的表必须先换算，

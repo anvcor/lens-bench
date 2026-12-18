@@ -370,6 +370,7 @@
     state.cfg = i;
     Object.keys(c.thi).forEach(function (k) { if (state.rows[k]) state.rows[k].T = String(c.thi[k]); });
     Object.keys(c.rdy).forEach(function (k) { if (state.rows[k]) state.rows[k].R = (c.rdy[k] === 0 ? 'inf' : String(c.rdy[k])); });
+    if (c.apmode && $('apmode')) { $('apmode').value = c.apmode; syncApMode(); }
     if (c.fno != null) $('fno').value = c.fno;
     // 按结构改视场的镜头（广角端像圈小于画幅的变焦）：最大视场和渐晕系数对应的视场表跟着结构换
     if (c.fov != null) $('fov').value = c.fov;
@@ -2324,7 +2325,7 @@
   /* 这颗镜头套上第 ci 个结构时，applyLens + applyCfg 会给出的控件值（和 readState 的口径一致） */
   function lensDefaults(L, ci) {
     var c = L.cfgs && L.cfgs[ci], nr = textToRows(L.tx).length, D = {};
-    D.apmode = L.apmode || 'fno'; D.aim = !!L.aim; D.fmode = L.fmode || 'angle';
+    D.apmode = (c && c.apmode) || L.apmode || 'fno'; D.aim = !!L.aim; D.fmode = L.fmode || 'angle';
     D.fno = (c && c.fno != null) ? +c.fno : +L.fno;
     D.fov = (c && c.fov != null) ? +c.fov : +L.fov;
     D.freqs = parseList(L.freqs || '10, 30, 80', [10, 30, 80]).filter(function (v) { return v > 0; }).slice(0, 4);
@@ -2668,7 +2669,11 @@
   ['fno', 'fov', 'defoc', 'freqs', 'objd'].forEach(function (id) { $(id).addEventListener('input', function () { schedule(180); }); });
   $('objd').addEventListener('input', function () { setObjd(this.value, this); });
   ['ngrid', 'nfield', 'nviz', 'nfviz', 'aim', 'colorby', 'mtfmode'].forEach(function (id) { $(id).addEventListener('change', function () { schedule(0); }); });
-  $('apmode').addEventListener('change', function () { syncApMode(); schedule(0); });
+  $('apmode').addEventListener('change', function () {
+    var cfg = state.cfgs && state.cfgs[state.cfg];
+    if (cfg && cfg.apmode) cfg.apmode = $('apmode').value;
+    syncApMode(); schedule(0);
+  });
 
   var wb = $('wlBody');
   wb.addEventListener('input', function (e) {
@@ -4421,7 +4426,7 @@
       stopIdx: Math.min((L.stop || 1) - 1, sur.length - 1),
       // 光线瞄准必须跟着镜头走：渐晕表的归一化瞳坐标是在光阑面上定义的，
       // 这里写死不瞄准的话，表和坐标对不上，边缘视场的 MTF 会明显偏
-      apertureMode: L.apmode || 'fno', fno: fno, epd: fno, rayAiming: L.aim !== false,
+      apertureMode: (c && c.apmode) || L.apmode || 'fno', fno: fno, epd: fno, rayAiming: L.aim !== false,
       maxFov: (c && c.fov != null) ? +c.fov : L.fov, defocus: 0, nGrid: S.ngrid, nField: S.nfield,
       freqs: S.freqs, nRayViz: 3, nFieldViz: 3, colorBy: 'field', mtfMode: S.mode, objDist: objd,
       sdDraw: L.sdDraw || null, sdAp: L.sdAp || null

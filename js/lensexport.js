@@ -83,9 +83,9 @@ var LENSEXPORT = (function () {
   /* .seq 的渐晕系数要写成 CODE V 的坐标：入瞳平面上、以瞄准的真实主光线为中心、按 EPD/2 归一化（见 optics.js vigToStop）。
      本页的表（vigAuto / 换算过的文件表）在光阑坐标上，原样写进去 CODE V 会把瞳放错（Z 35/1.8 S 最大视场上缘差 0.10）。
      .zmx 不用换：瞄准打开（RAIM 2）时 Zemax 的归一化瞳坐标就在光阑上。 */
-  function exVigCV(S2, opt, fno, obj, st, vig, fv) {
+  function exVigCV(S2, opt, fno, obj, st, vig, fv, apmode) {
     if (!vig) return null;
-    var sysA = OPT.buildSystem(S2, Object.assign({}, opt, { fno: fno, epd: fno, objDist: obj, rayAiming: true }));
+    var sysA = OPT.buildSystem(S2, Object.assign({}, opt, { apertureMode: apmode || opt.apertureMode, fno: fno, epd: fno, objDist: obj, rayAiming: true }));
     if (!sysA.aiming) return vig;
     var lam = opt.lambdas[opt.primary].nm / 1000;
     var ths = fv.map(function (h) { return st.fmode === 'height' ? (h ? OPT.angleForHeight(sysA, h, lam) : 0) : h; });
@@ -112,17 +112,19 @@ var LENSEXPORT = (function () {
         Object.keys(c.rdy || {}).forEach(function (k) { if (+k < n && isFinite(+c.rdy[k])) R[+k] = +c.rdy[k]; });
       }
       var obj = isCur ? st.objd : (c.obj == null ? Infinity : c.obj), fno = isCur || c.fno == null ? st.fno : c.fno;
+      var apmode = isCur ? st.apmode : ((c && c.apmode) || st.apmode);
       var S2 = S.map(function (s, i) { return (T[i] === s.T && R[i] === s.R) ? s : Object.assign({}, s, { T: T[i], R: R[i] }); });
-      var sys = OPT.buildSystem(S2, Object.assign({}, opt, { fno: fno, epd: fno, objDist: obj }));
+      var sys = OPT.buildSystem(S2, Object.assign({}, opt, { apertureMode: apmode, fno: fno, epd: fno, objDist: obj }));
       // 最大视场：当前结构按页面上的；其他结构有自己的（按结构改视场的镜头）就用自己的，否则同页面
       var fovC = (isCur || !c || c.fov == null) ? st.fov : +c.fov;
       var vig = exVig(X, cs ? ci : X.cfg, fr), fv = fr.map(function (f) { return +(f * fovC).toPrecision(12); });
-      return { title: (c && c.title) || name, T: T, R: R, obj: sys.objDist, fno: fno, epd: sys.epd, vig: vig, vigCV: exVigCV(S2, opt, fno, obj, st, vig, fv),
+      return { title: (c && c.title) || name, T: T, R: R, obj: sys.objDist, apmode: apmode, fno: fno, epd: sys.epd, vig: vig, vigCV: exVigCV(S2, opt, fno, obj, st, vig, fv, apmode),
                fv: fv };
     });
     // 基准视场表（YFLN / YRI）= 第 1 个结构的；fvVary = 各结构视场不全相同，要逐结构写（Zemax YFIE / CODE V ZOO YRI）
     var fvVary = cfgs.some(function (c) { return c.fv.some(function (v, f) { return Math.abs(v - cfgs[0].fv[f]) > 1e-9; }); });
-    return { name: name, S: S, n: n, st: st, opt: opt, fr: fr, fv: cfgs[0].fv, fvVary: fvVary,
+    var apVary = cfgs.some(function (c) { return c.apmode !== cfgs[0].apmode; });
+    return { name: name, S: S, n: n, st: st, opt: opt, fr: fr, fv: cfgs[0].fv, fvVary: fvVary, apVary: apVary,
              cfgs: cfgs, gl: exGlasses(st.tx, S), defoc: opt.defocus || 0, warn: warn,
              sdAp: X.sdAp && X.sdAp.length === n ? X.sdAp : null };
   }
@@ -166,15 +168,16 @@ var LENSEXPORT = (function () {
     SV.forEach(function (s) { svAt[s.surf] = s; });
     exSolveWarn(SV, warn);
     var rep = function (v) { var a = []; for (var i = 0; i < nF; i++) a.push(v); return a.join(' '); };
-    var apVal = st.apmode === 'fnoinf' || st.apmode === 'fno' ? function (c) { return c.fno; } : function (c) { return c.epd; };
+    var apVal = function (c) { var m = c.apmode || st.apmode; return (m === 'fnoinf' || m === 'fno') ? c.fno : c.epd; };
+    var ap0 = C0.apmode || st.apmode;
     // 光阑浮动：照原文件写 FLOA（Float By Stop Size），光阑面写固定半口径、不加 FLAP，也不进 MCE 的 APER
-    var floa = st.apmode === 'stop' && !!(M.S[opt.stopIdx] && M.S[opt.stopIdx].sd);
+    var floa = !M.apVary && ap0 === 'stop' && !!(M.S[opt.stopIdx] && M.S[opt.stopIdx].sd);
     var vz = function (c, k, f) { var v = c.vig; if (!v) return 0;
       return k === 'VDX' ? (v.vlx[f] - v.vux[f]) / 2 : k === 'VDY' ? (v.vly[f] - v.vuy[f]) / 2 : k === 'VCX' ? (v.vux[f] + v.vlx[f]) / 2 : (v.vuy[f] + v.vly[f]) / 2; };
     L.push('VERS 240529 0 0 0', 'MODE SEQ', 'NAME ' + String(C0.title).replace(/[\r\n]+/g, ' '),
       'NOTE 0 ' + M.name.replace(/[\r\n]+/g, ' ') + ' - exported by lens-bench ' + new Date().toISOString().slice(0, 10),
       'UNIT MM X W X CM MR CPMM',
-      st.apmode === 'fnoinf' ? 'FNUM ' + exN(C0.fno) + ' 0' : st.apmode === 'fno' ? 'FNUM ' + exN(C0.fno) + ' 1' : floa ? 'FLOA' : 'ENPD ' + exN(C0.epd),
+      ap0 === 'fnoinf' ? 'FNUM ' + exN(C0.fno) + ' 0' : ap0 === 'fno' ? 'FNUM ' + exN(C0.fno) + ' 1' : floa ? 'FLOA' : 'ENPD ' + exN(C0.epd),
       'GCAT', 'RAIM 0 ' + (st.aim ? 2 : 0) + ' 1 1 0 0 0 0 0 1',
       'FTYP ' + (st.fmode === 'height' ? 3 : 0) + ' 0 ' + nF + ' ' + nW + ' 0 0 0 ' + nF,
       'XFLN ' + rep(0), 'YFLN ' + M.fv.map(exN).join(' '), 'FWGN ' + rep(1));
@@ -221,6 +224,10 @@ var LENSEXPORT = (function () {
       mce('THIC', 0, M.cfgs.map(function (c) { return isFinite(c.obj) ? exN(c.obj) : '1.00000000E+10'; }));
       exVary(M, 'T').forEach(function (i) { if (!svAt[i]) mce('THIC', i + 1, M.cfgs.map(function (c) { return exN(exBfl(M, c, i)); })); });
       exVary(M, 'R').forEach(function (i) { mce('CRVT', i + 1, M.cfgs.map(function (c) { return c.R[i] ? exN(1 / c.R[i]) : '0'; })); });
+      if (M.apVary) {
+        var satpCode = { epd: 0, fnoinf: 1, stop: 3, fno: 4 };
+        mce('SATP', 0, M.cfgs.map(function (c) { return String(satpCode[c.apmode] != null ? satpCode[c.apmode] : 4); }));
+      }
       if (!floa) mce('APER', 0, M.cfgs.map(function (c) { return exN(apVal(c)); }));
       if (M.fvVary) M.fv.forEach(function (_, f) {
         if (M.cfgs.some(function (c) { return Math.abs(c.fv[f] - M.fv[f]) > 1e-9; })) mce('YFIE', f + 1, M.cfgs.map(function (c) { return exN(c.fv[f]); }));
