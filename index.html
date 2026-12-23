@@ -521,6 +521,191 @@ table.data tbody tr:hover{background:var(--panel-2)}
   #mtf, #aber, #ri, #fan, #cmpMtf, #layout .lglass{filter:url(#fxSharp)}
 }
 
+/* ---------- 实拍模拟（二级页） ---------- */
+.shot-sheet[hidden]{display:none!important}
+.shot-sheet{display:flex;flex-direction:column;overflow:hidden}
+.shotbar{flex-wrap:wrap;gap:8px 10px;padding:9px 14px}
+.shotbar-ctls{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.shotbar .cfgsel{display:inline-flex;align-items:center;height:28px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);overflow:hidden;flex:0 0 auto}
+.shotbar .cfgsel > span{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);padding:0 8px;border-right:1px solid var(--line);height:100%;display:flex;align-items:center;white-space:nowrap}
+.shotbar .cfgsel select{border:0;border-radius:0;height:26px;padding:0 8px;font-size:12px;background:var(--panel-2);color:var(--ink)}
+.shot-notice{margin:8px 14px 0;padding:7px 11px;border-radius:6px;font-size:12px;line-height:1.5;
+  background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn);flex:0 0 auto}
+.shot-notice[hidden]{display:none}
+
+.shotwork{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:344px minmax(0,1fr);gap:10px;padding:10px 14px 12px;max-width:2200px;width:100%;margin:0 auto}
+.shotctrl{display:flex;flex-direction:column;gap:10px;min-height:0;overflow-y:auto;padding-right:2px;scrollbar-width:thin}
+.shotctrl > *{flex:0 0 auto}
+.shotview{display:flex;flex-direction:column;min-width:0;min-height:0}
+.shot-canvas-card{flex:1 1 auto;min-height:0}
+
+.shot-card-body{padding:9px 11px;display:flex;flex-direction:column;gap:8px}
+.shot-card-body[hidden]{display:none}
+.shot-fold-hd{cursor:pointer;user-select:none}
+.shot-card.collapsed > .shot-fold-hd{border-bottom:0}
+.shot-lens-cur{display:flex;align-items:center;gap:7px;min-width:0;padding:5px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line-2)}
+.shot-lens-name{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shot-stack{display:flex;flex-direction:column;gap:6px}
+.shot-full{display:flex;align-items:center;height:28px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);overflow:hidden;width:100%}
+.shot-full > span{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);padding:0 8px;border-right:1px solid var(--line);height:100%;display:flex;align-items:center;white-space:nowrap;flex:0 0 auto}
+.shot-full select{border:0;border-radius:0;height:26px;flex:1 1 auto;min-width:0;width:100%;padding:0 7px;font-size:12px;background:var(--panel-2)}
+.shot-full-sel{width:100%;height:28px;padding:3px 7px;font-size:12px}
+.shot-sep{height:1px;background:var(--line-2);margin:1px 0}
+
+.shot-slider-blk{display:flex;flex-direction:column;gap:3px}
+.shot-slider-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--ink-2)}
+.shot-slider-hd label{font-weight:500;color:var(--ink-2)}
+.shot-slider-hd i{font-style:normal;color:var(--ink-3)}
+.shot-slider-hd-r{display:inline-flex;align-items:center;gap:6px}
+.shot-hint{font-size:11px;color:var(--ink-3)}
+.shot-slider-row{display:flex;align-items:center;gap:8px}
+.shot-slider-row input[type=range]{flex:1 1 auto;min-width:0;margin:0;height:20px;accent-color:var(--accent);background:transparent;border:0;cursor:pointer}
+.shot-slider-row input[type=range]:focus{outline:none}
+.shot-num{width:76px;height:26px;padding:2px 6px;font-size:12px;text-align:right;flex:0 0 auto}
+.shot-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.shot-grid2 .fld input,.shot-grid2 .fld select{width:100%;height:28px}
+
+.shot-chk-row{display:flex;flex-direction:column;gap:2px}
+.shot-chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink);cursor:pointer;user-select:none}
+.shot-chk input{margin:0;accent-color:var(--accent);cursor:pointer}
+.shot-subhint{font-size:10.5px;color:var(--ink-3);padding-left:20px;line-height:1.4}
+.shot-tip-row{padding:6px 8px;border-radius:6px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line))}
+.shot-tip-row .shot-chk{font-size:11.5px;color:var(--accent);font-weight:500}
+
+.shot-scene-row{display:flex;align-items:center;gap:6px}
+.shot-scene-row select{flex:1 1 auto;min-width:0;height:28px;padding:3px 7px;font-size:12px}
+.shot-drop{padding:7px 9px;border:1px dashed var(--line);border-radius:6px;background:var(--panel-2);
+  color:var(--ink-3);font-size:11px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+.shot-drop:hover,.shot-drop.dragover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.shot-dlbar{position:relative;height:20px;border-radius:5px;background:var(--panel-3);overflow:hidden;border:1px solid var(--line-2)}
+.shot-dlbar[hidden]{display:none}
+.shot-dlfill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--accent);transition:width .12s}
+.shot-dltxt{position:relative;display:block;line-height:18px;padding:0 8px;font-size:10.5px;color:var(--ink);mix-blend-mode:difference}
+
+.shot-presets-wrap{display:flex;flex-direction:column;gap:5px}
+.shot-sec-lbl{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+.shot-presets{display:flex;flex-wrap:wrap;gap:5px}
+.shot-preset-btn{border:1px solid var(--line);background:var(--panel-2);color:var(--ink-2);
+  border-radius:5px;padding:3px 8px;font:inherit;font-size:11.5px;cursor:pointer;line-height:1.35;transition:border-color .12s,color .12s,background .12s}
+.shot-preset-btn:hover{border-color:var(--accent);color:var(--accent)}
+.shot-preset-btn.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:600}
+
+.shot-readouts{display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;padding:6px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line-2)}
+.shot-ro{min-width:0}
+.shot-ro .k{display:block;font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3)}
+.shot-ro .v{display:block;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shot-minilay-wrap{border:1px solid var(--line-2);border-radius:6px;background:var(--panel-2);padding:4px 6px}
+.shot-minilay{display:block;width:100%;height:auto}
+
+.shot-vhdr{flex-wrap:wrap;gap:6px 8px}
+.shot-vbtns{margin-right:0}
+.shot-prog{flex:0 0 auto;background:var(--panel-2);border-bottom:1px solid var(--line-2)}
+.shot-prog-track{height:3px;width:100%;background:var(--panel-3);overflow:hidden}
+.shot-prog-bar{height:100%;width:0%;background:var(--accent);transition:width .12s linear}
+.shot-prog-meta{padding:4px 11px;font-size:10.5px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.shot-stage{position:relative;flex:1 1 auto;min-height:420px;background:#0b0c0e;overflow:hidden;
+  user-select:none;touch-action:none;display:flex;align-items:center;justify-content:center}
+.shot-stage.pick{cursor:crosshair}
+.shot-stage.pan{cursor:grab}
+.shot-stage.panning{cursor:grabbing}
+.shot-stage-inner{position:relative;transform-origin:center center;will-change:transform;line-height:0;box-shadow:0 6px 32px rgba(0,0,0,.55)}
+.shot-stage-inner canvas{display:block;max-width:none;image-rendering:auto;background:#08090b}
+.shot-stage-inner .shot-img{position:absolute;inset:0;width:100%;height:100%;display:block;max-width:none;image-rendering:auto;user-select:none;-webkit-user-drag:none}
+.shot-stage-inner .shot-img[hidden]{display:none}
+.shot-stage-inner.pixelated canvas,.shot-stage-inner.pixelated .shot-img{image-rendering:pixelated}
+.shot-fbox{position:absolute;width:44px;height:44px;margin-left:-22px;margin-top:-22px;pointer-events:none;z-index:2;
+  border:1.5px solid rgba(245,184,81,.92);border-radius:3px;
+  box-shadow:0 0 0 1px rgba(0,0,0,.55),0 0 14px rgba(245,184,81,.32);transition:transform .16s ease-out,opacity .2s}
+.shot-fbox::before,.shot-fbox::after{content:"";position:absolute;background:rgba(245,184,81,.9);left:50%;top:50%}
+.shot-fbox::before{width:8px;height:1px;margin-left:-4px;margin-top:-.5px}
+.shot-fbox::after{width:1px;height:8px;margin-left:-.5px;margin-top:-4px}
+.shot-fbox-lbl{position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);white-space:nowrap;
+  padding:2px 7px;border-radius:4px;background:rgba(14,17,20,.84);border:1px solid rgba(245,184,81,.65);
+  color:#f7d288;font-size:10.5px;line-height:1.35;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.shot-fbox[hidden]{display:none}
+.shot-stage-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;
+  background:rgba(11,12,14,.72);color:#d7e0e6;font-size:13px;text-align:center;z-index:3;pointer-events:none}
+.shot-stage-msg[hidden]{display:none}
+
+.shot-nudge{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;margin-top:4px}
+.shot-nudge.bfd{grid-template-columns:repeat(7,minmax(0,1fr))}
+.shot-nudge button{height:21px;padding:0;border-radius:4px;font-size:10px;line-height:19px;cursor:pointer;
+  font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums;
+  background:var(--panel-2);color:var(--ink-2);border:1px solid var(--line);transition:border-color .12s,color .12s,background .12s}
+.shot-nudge button:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.shot-bokeh-blk{display:flex;flex-direction:column;gap:6px;padding:7px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line-2)}
+.shot-bokeh-blk[hidden]{display:none}
+
+.shot-loupe{position:absolute;left:16px;top:16px;width:336px;height:336px;border-radius:10px;overflow:hidden;
+  border:1.5px solid var(--accent);box-shadow:0 12px 38px rgba(0,0,0,.82),0 0 0 1px rgba(0,0,0,.6);
+  background:#090b0e;z-index:12;pointer-events:none}
+.shot-loupe[hidden]{display:none}
+.shot-loupe.pinned{pointer-events:auto;border-color:#7be3ee;
+  box-shadow:0 14px 42px rgba(0,0,0,.88),0 0 0 1.5px rgba(123,227,238,.45)}
+.shot-loupe canvas{display:block;width:100%;height:100%}
+.shot-loupe-peak-cv{position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none;z-index:1}
+.shot-loupe.peaking-on .shot-loupe-peak-cv{display:block}
+.shot-loupe-xh{position:absolute;inset:0;pointer-events:none;z-index:2}
+.shot-loupe-xh::before,.shot-loupe-xh::after{content:"";position:absolute;background:rgba(123,227,238,.56);box-shadow:0 0 2px #000}
+.shot-loupe-xh::before{left:50%;top:calc(50% - 10px);width:1px;height:20px}
+.shot-loupe-xh::after{top:50%;left:calc(50% - 10px);height:1px;width:20px}
+.shot-loupe-meter{position:absolute;left:28%;top:28%;width:44%;height:44%;pointer-events:none;z-index:2;--mb-col:#4fbacb}
+.shot-loupe-meter.near{--mb-col:#f5b942}
+.shot-loupe-meter.peak{--mb-col:#3ce38d}
+.shot-loupe-meter i{position:absolute;width:11px;height:11px;border-color:var(--mb-col);border-style:solid;border-width:0;
+  filter:drop-shadow(0 0 2px rgba(0,0,0,.9));transition:border-color .16s}
+.shot-loupe-meter .c-tl{left:0;top:0;border-top-width:2px;border-left-width:2px}
+.shot-loupe-meter .c-tr{right:0;top:0;border-top-width:2px;border-right-width:2px}
+.shot-loupe-meter .c-bl{left:0;bottom:0;border-bottom-width:2px;border-left-width:2px}
+.shot-loupe-meter .c-br{right:0;bottom:0;border-bottom-width:2px;border-right-width:2px}
+.shot-loupe-bar{position:absolute;left:0;right:0;top:0;height:25px;padding:0 6px;display:flex;align-items:center;justify-content:space-between;gap:4px;
+  background:linear-gradient(180deg,rgba(10,13,18,.92),rgba(10,13,18,.72));border-bottom:1px solid rgba(255,255,255,.1);
+  font-size:10.5px;color:#d8edf2;font-family:"IBM Plex Mono",monospace;z-index:3}
+.shot-loupe-status{font-size:10px;color:#9ee9f1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shot-loupe-btns{display:inline-flex;gap:3px;align-items:center;flex-shrink:0}
+.shot-loupe-bar button{background:rgba(255,255,255,.08);color:#cfe7ee;border:1px solid rgba(255,255,255,.16);border-radius:4px;
+  padding:0 5px;height:17px;line-height:15px;font-size:9.5px;cursor:pointer;font-family:"IBM Plex Mono",monospace;white-space:nowrap}
+.shot-loupe-bar button:hover{background:rgba(79,186,203,.28);border-color:var(--accent)}
+.shot-loupe-bar button.on{background:var(--accent);color:#071317;border-color:var(--accent);font-weight:700}
+.shot-loupe-bar button.pk-on{background:#ff4257;color:#fff;border-color:#ff6677;font-weight:700}
+.shot-loupe-hud{position:absolute;left:0;right:0;bottom:0;padding:4px 7px 5px;z-index:3;
+  background:linear-gradient(0deg,rgba(8,11,16,.94) 68%,rgba(8,11,16,0));font-family:"IBM Plex Mono",monospace;color:#dceef3}
+.shot-lp-row{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;line-height:1.25;margin-bottom:3px}
+.shot-lp-grp{display:inline-flex;align-items:center;gap:4px}
+.shot-lp-lbl{color:rgba(205,225,235,.75)}
+.shot-lp-val{font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;color:#9ee9f1}
+.shot-lp-val.near{color:#f5b942}
+.shot-lp-val.peak{color:#3ce38d}
+.shot-lp-tag{font-size:9.5px;padding:0 4px;border-radius:3px;background:rgba(79,186,203,.18);color:#9ee9f1;border:1px solid rgba(79,186,203,.35)}
+.shot-lp-tag.near{background:rgba(245,185,66,.2);color:#f5b942;border-color:rgba(245,185,66,.45)}
+.shot-lp-tag.peak{background:rgba(60,227,141,.22);color:#3ce38d;border-color:rgba(60,227,141,.55);font-weight:700}
+.shot-lp-max{font-size:9.5px;color:rgba(210,228,236,.78);font-variant-numeric:tabular-nums}
+.shot-lp-jump{background:rgba(60,227,141,.16);color:#6af0a9;border:1px solid rgba(60,227,141,.45);border-radius:3px;
+  padding:0 4px;height:15px;line-height:13px;font-size:9.5px;cursor:pointer;font-family:"IBM Plex Mono",monospace;display:none}
+.shot-lp-jump.show{display:inline-block}
+.shot-lp-jump:hover{background:rgba(60,227,141,.32)}
+.shot-lp-track{position:relative;width:100%;height:5px;border-radius:99px;background:rgba(255,255,255,.12);overflow:visible}
+.shot-lp-fill{height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,#3c9fb2,#4fbacb);transition:width .16s ease-out,background .16s}
+.shot-lp-fill.near{background:linear-gradient(90deg,#d89624,#f5b942)}
+.shot-lp-fill.peak{background:linear-gradient(90deg,#22c574,#3ce38d)}
+.shot-lp-tick{position:absolute;top:-2px;width:2px;height:9px;border-radius:1px;background:#fff;box-shadow:0 0 5px #3ce38d;display:none;transform:translateX(-1px)}
+.shot-loupe-foot{font-size:9px;color:rgba(202,222,232,.72);margin-top:2px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+@media(max-width:960px){
+  .shot-sheet{overflow-y:auto}
+  .shotwork{grid-template-columns:minmax(0,1fr);padding:8px 0 36px;gap:8px;flex:0 0 auto}
+  .shotctrl{overflow:visible;padding-right:0}
+  .shotview{order:-1}
+  .shot-stage{min-height:290px;height:48vh;max-height:520px}
+  .shot-loupe{width:220px;height:220px}
+  .shot-notice{margin:8px 10px 0}
+}
+@media(max-width:520px){
+  .top{gap:5px}
+  .top .iconbtn{padding:4px 7px;font-size:11.5px}
+}
+
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 
@@ -534,6 +719,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
     <h1 class="brand">镜头 MTF 仿真台</h1>
     <span class="sub">LDM 表格直接编辑 · Layout 与 MTF 实时重算 · 全部计算在本机浏览器完成</span>
     <span class="spacer"></span>
+    <button class="iconbtn cta" id="shotBtn" type="button">实拍模拟</button>
     <button class="iconbtn cta" id="cmpBtn" type="button">对比镜头</button>
     <button class="iconbtn" id="toolBtn" type="button">工具箱</button>
     <button class="iconbtn" id="aboutBtn" type="button">关于</button>
@@ -1022,6 +1208,314 @@ table.data tbody tr:hover{background:var(--panel-2)}
     </div>
   </div>
 
+  <!-- ============ 实拍模拟（二级页）：基于当前镜头真实光线追迹的端到端实拍仿真工作台 ============ -->
+  <div class="sheet shot-sheet" id="shotSheet" hidden>
+    <div class="sheetbar shotbar">
+      <button class="iconbtn" id="shotBack" type="button">← 返回</button>
+      <h2>实拍模拟</h2>
+      <div class="shotbar-ctls">
+        <label class="cfgsel" title="渲染计算后端：优先使用 WebGPU，不支持或初始化失败时自动切换到 JS 多核 CPU">
+          <span>后端</span>
+          <select id="shotBackend" aria-label="渲染后端">
+            <option value="gpu" selected>WebGPU（默认）</option>
+            <option value="cpu">JS 多核 CPU</option>
+          </select>
+        </label>
+        <label class="cfgsel" title="实拍输出分辨率（3:2 画幅，最高 4K）">
+          <span>分辨率</span>
+          <select id="shotRes" aria-label="输出分辨率">
+            <option value="1080x720">720p (1080×720)</option>
+            <option value="1620x1080" selected>1080p (1620×1080)</option>
+            <option value="2560x1706">2K (2560×1706)</option>
+            <option value="3840x2560">4K (3840×2560)</option>
+          </select>
+        </label>
+        <label class="cfgsel" title="渐进光线追迹总采样次数（SPP）">
+          <span>目标采样</span>
+          <select id="shotSpp" aria-label="目标采样次数">
+            <option value="4">4×（极速）</option>
+            <option value="16" selected>16×（标准）</option>
+            <option value="32">32×（精细）</option>
+            <option value="64">64×（高净）</option>
+            <option value="128">128×（超净）</option>
+            <option value="256">256×（极净）</option>
+            <option value="512">512×（极致）</option>
+          </select>
+        </label>
+        <button class="btn primary" id="shotRunBtn" type="button">重新拍摄</button>
+        <button class="btn" id="shotStopBtn" type="button" disabled>停止</button>
+      </div>
+      <span class="grow"></span>
+      <span class="badge live" id="shotPerfBadge">待机</span>
+    </div>
+
+    <div class="shot-notice" id="shotNotice" hidden></div>
+
+    <div class="shotwork">
+      <!-- ---- 左栏：控制面板 ---- -->
+      <aside class="shotctrl" aria-label="实拍模拟参数控制">
+
+        <!-- 1. 镜头与光圈 -->
+        <section class="card shot-card">
+          <header>
+            <h2>镜头与光圈</h2>
+            <span class="grow"></span>
+            <span class="badge" id="shotLensOrigin" hidden></span>
+            <button class="hbtn" id="shotSyncMainBtn" type="button" title="同步主界面当前正在查看或编辑的镜头（含 LDM 表格实时修改）">同步主界面镜头</button>
+          </header>
+          <div class="shot-card-body">
+            <div class="shot-lens-cur">
+              <span class="shot-lens-name" id="shotLensName">—</span>
+              <span class="badge" id="shotLensTag">—</span>
+            </div>
+            <div class="shot-stack">
+              <label class="cfgsel shot-full"><span>品牌</span><select id="shotBrand" aria-label="实拍镜头品牌"></select></label>
+              <select id="shotLensSel" class="shot-full-sel" aria-label="选择镜头库镜头"></select>
+              <label class="cfgsel shot-full" id="shotCfgWrap" style="display:none"><span>结构</span><select id="shotCfgSel" aria-label="镜头多重结构"></select></label>
+            </div>
+            <div class="shot-sep"></div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd">
+                <label for="shotFnoSlider">工作 F/#</label>
+                <span class="shot-hint mono" id="shotFnoOpenHint">全开 F/—</span>
+              </div>
+              <div class="shot-slider-row">
+                <input type="range" id="shotFnoSlider" min="1.2" max="22" step="0.05" value="2.0" aria-label="工作光圈 F/#">
+                <input type="number" id="shotFnoInput" class="mono shot-num" min="0.5" max="22" step="0.1" value="2.0" aria-label="工作光圈数值">
+              </div>
+            </div>
+            <div class="shot-grid2">
+              <label class="fld"><span>光圈叶片</span>
+                <select id="shotBlades" aria-label="光圈叶片数">
+                  <option value="0" selected>圆形</option>
+                  <option value="5">5 片</option>
+                  <option value="7">7 片</option>
+                  <option value="9">9 片</option>
+                  <option value="11">11 片</option>
+                </select>
+              </label>
+              <label class="fld"><span>叶片旋转角 °</span>
+                <input type="number" id="shotBladeRot" min="0" max="180" step="5" value="0" aria-label="光圈叶片旋转角度">
+              </label>
+            </div>
+            <div class="shot-chk-row">
+              <label class="shot-chk"><input type="checkbox" id="shotPol"> <span>偏振菲涅耳反射</span></label>
+              <span class="shot-subhint">开：更真实镀膜反射损耗，约慢 30%</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 场景与对焦 -->
+        <section class="card shot-card">
+          <header>
+            <h2>场景与对焦</h2>
+            <span class="grow"></span>
+            <span class="badge" id="shotSceneBadge">内置标板</span>
+          </header>
+          <div class="shot-card-body">
+            <div class="shot-scene-row">
+              <select id="shotScene" aria-label="选择拍摄场景"></select>
+              <button class="btn" id="shotImportLssBtn" type="button" title="从本地磁盘导入 .lss 3D 多层场景包">+ 导入 .lss</button>
+              <input type="file" id="shotImportLssFile" accept=".lss,.LSS" style="display:none">
+            </div>
+            <div class="shot-drop" id="shotDropZone" tabindex="0" role="button" aria-label="拖放本地 .lss 场景包到此处">拖放本地 .lss 场景包到此处加载</div>
+            <div class="shot-dlbar" id="shotSceneDl" hidden>
+              <div class="shot-dlfill" id="shotSceneDlFill"></div>
+              <span class="shot-dltxt mono" id="shotSceneDlTxt">正在载入场景包…</span>
+            </div>
+            <div class="shot-chk-row">
+              <label class="shot-chk"><input type="checkbox" id="shotAutoFov" checked> <span>自动适配镜头视场</span></label>
+              <span class="shot-subhint">取消勾选则按场景原生视角真实裁切</span>
+            </div>
+            <div class="shot-bokeh-blk" id="shotBokehWrap" hidden>
+              <div class="shot-chk-row">
+                <label class="shot-chk"><input type="checkbox" id="shotBokehGrid" checked> <span>背景 9×9 散景光斑阵列（长焦自动补能）</span></label>
+              </div>
+              <div class="shot-slider-blk">
+                <div class="shot-slider-hd"><label for="shotBokehGain">光斑亮度</label><span class="shot-hint mono" id="shotBokehGainVal">1.0×</span></div>
+                <div class="shot-slider-row"><input type="range" id="shotBokehGain" min="0.2" max="5.0" step="0.1" value="1.0"></div>
+              </div>
+            </div>
+            <div class="shot-sep"></div>
+            <div class="shot-presets-wrap">
+              <span class="shot-sec-lbl">快捷焦点预设</span>
+              <div class="shot-presets" id="shotFocusPresets"></div>
+            </div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd">
+                <label for="shotFocusSlider">对焦距离</label>
+                <span class="shot-hint mono" id="shotFocusDisp">∞</span>
+              </div>
+              <div class="shot-slider-row">
+                <input type="range" id="shotFocusSlider" min="0" max="1000" step="1" value="0" aria-label="对焦距离（按 1/D 映射）">
+                <input type="text" id="shotFocusMm" class="mono shot-num" value="inf" placeholder="inf" title="对焦物距（mm），输入 inf 为无限远" aria-label="对焦物距毫米">
+              </div>
+              <div class="shot-nudge" id="shotFocusNudge" title="物距精细微调 (mm)">
+                <button type="button" data-df="-50">−50</button>
+                <button type="button" data-df="-10">−10</button>
+                <button type="button" data-df="-2">−2</button>
+                <button type="button" data-df="-1">−1</button>
+                <button type="button" data-df="1">+1</button>
+                <button type="button" data-df="2">+2</button>
+                <button type="button" data-df="10">+10</button>
+                <button type="button" data-df="50">+50</button>
+              </div>
+            </div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd">
+                <label for="shotDefocSlider">像面离焦微调 <i>mm</i></label>
+                <div class="shot-slider-hd-r">
+                  <span class="shot-hint mono" id="shotDefocVal">0.000</span>
+                  <button class="hbtn" id="shotDefocZero" type="button" title="将像面离焦微调归零">清零</button>
+                </div>
+              </div>
+              <div class="shot-slider-row">
+                <input type="range" id="shotDefocSlider" min="-0.5" max="0.5" step="0.005" value="0" aria-label="像面离焦微调">
+              </div>
+              <div class="shot-nudge bfd" id="shotDefocNudge" title="像面微米级离焦微调 (mm)">
+                <button type="button" data-db="-0.1">−.1</button>
+                <button type="button" data-db="-0.02">−.02</button>
+                <button type="button" data-db="-0.005">−.005</button>
+                <button type="button" data-db="0">归零</button>
+                <button type="button" data-db="0.005">+.005</button>
+                <button type="button" data-db="0.02">+.02</button>
+                <button type="button" data-db="0.1">+.1</button>
+              </div>
+            </div>
+            <div class="shot-chk-row shot-tip-row">
+              <label class="shot-chk"><input type="checkbox" id="shotClickFocus" checked> <span>点击右侧取景画面任意位置即可自动测深对焦</span></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 实时调色 ISP -->
+        <section class="card shot-card">
+          <header>
+            <h2>实时调色 ISP</h2>
+            <span class="grow"></span>
+            <span class="badge">零重追迹</span>
+            <button class="hbtn" id="shotIspReset" type="button" title="重置所有 ISP 调色滑块">重置调色</button>
+          </header>
+          <div class="shot-card-body">
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd"><label for="shotEv">曝光补偿 EV</label><span class="shot-hint mono" id="shotEvVal">+0.15</span></div>
+              <div class="shot-slider-row"><input type="range" id="shotEv" min="-2.5" max="2.5" step="0.05" value="0.15"></div>
+            </div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd"><label for="shotShoulder">高光滚落 Shoulder</label><span class="shot-hint mono" id="shotShoulderVal">0.45</span></div>
+              <div class="shot-slider-row"><input type="range" id="shotShoulder" min="0" max="1.2" step="0.02" value="0.45"></div>
+            </div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd"><label for="shotDenoise">边缘保持去噪 Denoise</label><span class="shot-hint mono" id="shotDenoiseVal">0.00</span></div>
+              <div class="shot-slider-row"><input type="range" id="shotDenoise" min="0" max="1" step="0.05" value="0"></div>
+            </div>
+            <div class="shot-slider-blk">
+              <div class="shot-slider-hd"><label for="shotSharpen">微反差锐化 Sharpen</label><span class="shot-hint mono" id="shotSharpenVal">0.00</span></div>
+              <div class="shot-slider-row"><input type="range" id="shotSharpen" min="0" max="1" step="0.05" value="0"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 光学读数与迷你光路（可折叠） -->
+        <section class="card shot-card" id="shotOptCard">
+          <header class="shot-fold-hd" id="shotOptHead">
+            <h2>光学读数与迷你光路</h2>
+            <span class="grow"></span>
+            <span class="badge" id="shotOptSummary">—</span>
+            <button class="hbtn" id="shotOptToggle" type="button" aria-controls="shotOptBody" aria-expanded="true">收起 ▴</button>
+          </header>
+          <div class="shot-card-body" id="shotOptBody">
+            <div class="shot-readouts" id="shotReadouts"></div>
+            <div class="shot-minilay-wrap">
+              <svg class="shot-minilay" id="shotMiniLay" role="img" aria-label="当前对焦状态下的 2D 迷你镜片光路图"></svg>
+            </div>
+          </div>
+        </section>
+
+      </aside>
+
+      <!-- ---- 右栏：实拍取景画布 ---- -->
+      <main class="shotview">
+        <section class="card shot-canvas-card">
+          <header class="shot-vhdr">
+            <h2>取景画布</h2>
+            <span class="grow"></span>
+            <span class="hdrbtns shot-vbtns">
+              <button class="hbtn" id="shotZoomFit" type="button" title="适应取景窗口">适应</button>
+              <button class="hbtn" id="shotZoom100" type="button" title="1:1 像素显示">100%</button>
+              <button class="hbtn" id="shotZoom200" type="button" title="200% 放大查看像差细节">200%</button>
+              <button class="hbtn" id="shotZoomOut" type="button" title="缩小（滚轮也可）">−</button>
+              <span class="hzoom" id="shotZoomLbl" title="当前视图缩放">适应</span>
+              <button class="hbtn" id="shotZoomIn" type="button" title="放大（滚轮也可）">+</button>
+            </span>
+            <span class="hdrbtns shot-vbtns">
+              <button class="hbtn ok" id="shotPickFocusBtn" type="button" title="开启后点击画面任意处测深自动对焦；关闭时仅拖拽平移">点选对焦</button>
+              <button class="hbtn" id="shotLoupeBtn" type="button" title="开启/关闭悬浮高清峰值对焦放大镜（快捷键 L）">放大镜: 关</button>
+            </span>
+            <span class="hdrbtns shot-vbtns">
+              <button class="hbtn" id="shotCopyBtn" type="button" title="将当前实拍成品图复制到剪贴板">复制图片</button>
+              <button class="hbtn" id="shotDownloadBtn" type="button" title="下载无损 PNG 实拍成品图（右键图片可直接新标签打开）">下载 PNG</button>
+            </span>
+          </header>
+
+          <!-- 渐进渲染细进度条 -->
+          <div class="shot-prog" id="shotProgWrap">
+            <div class="shot-prog-track"><div class="shot-prog-bar" id="shotProgBar"></div></div>
+            <div class="shot-prog-meta mono" id="shotProgTxt">准备就绪 · 点击「重新拍摄」或选择焦点开始追迹</div>
+          </div>
+
+          <!-- 深色暗房取景画布 -->
+          <div class="shot-stage" id="shotStage">
+            <div class="shot-stage-inner" id="shotStageInner">
+              <canvas id="shotCanvas" width="1620" height="1080"></canvas>
+              <img id="shotImg" class="shot-img" alt="实拍成像（右键可在新标签页中打开图片）" draggable="false" hidden>
+              <div class="shot-fbox" id="shotFocusBox" hidden>
+                <span class="shot-fbox-lbl mono" id="shotFocusBoxLbl"></span>
+              </div>
+            </div>
+            <div class="shot-stage-msg" id="shotStageMsg" hidden></div>
+            <div class="shot-loupe" id="shotLoupe" hidden>
+              <canvas id="shotLoupeCanvas" width="336" height="336"></canvas>
+              <canvas class="shot-loupe-peak-cv" id="shotLoupePeakCanvas" width="336" height="336"></canvas>
+              <div class="shot-loupe-meter" id="shotLoupeMeterBox" aria-hidden="true">
+                <i class="c-tl"></i><i class="c-tr"></i><i class="c-bl"></i><i class="c-br"></i>
+              </div>
+              <div class="shot-loupe-xh" aria-hidden="true"></div>
+              <div class="shot-loupe-bar">
+                <span class="shot-loupe-status" id="shotLoupeStatus">5× · 悬停</span>
+                <span class="shot-loupe-btns" id="shotLoupeZoomBtns">
+                  <button type="button" data-z="3">3×</button>
+                  <button type="button" data-z="5" class="on">5×</button>
+                  <button type="button" data-z="8">8×</button>
+                  <button type="button" id="shotLoupePeakBtn" title="开关相机红线峰值对焦轮廓">峰值线</button>
+                  <button type="button" id="shotLoupePinBtn" title="锁定/解锁放大镜位置（点画面自动锁定）">📌</button>
+                </span>
+              </div>
+              <div class="shot-loupe-hud" id="shotLoupeHud">
+                <div class="shot-lp-row">
+                  <span class="shot-lp-grp">
+                    <span class="shot-lp-lbl">合焦锐度</span>
+                    <span class="shot-lp-val" id="shotLpScore">—</span>
+                    <span class="shot-lp-tag" id="shotLpState">测焦中</span>
+                  </span>
+                  <span class="shot-lp-grp">
+                    <span class="shot-lp-max" id="shotLpMax">峰值 —</span>
+                    <button type="button" class="shot-lp-jump" id="shotLpJumpBtn" title="一键跳回本次测得的最高锐度合焦点">↩回峰</button>
+                  </span>
+                </div>
+                <div class="shot-lp-track">
+                  <div class="shot-lp-fill" id="shotLpFill"></div>
+                  <div class="shot-lp-tick" id="shotLpTick"></div>
+                </div>
+                <div class="shot-loupe-foot" id="shotLoupeFoot">悬停跟随 · 点击画面锁定对焦 · ←/→物距 · [/]离焦 · L开关</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
   <!-- ============ 状态栏 ============ -->
   <div class="statuswrap">
     <div class="status">
@@ -1055,6 +1549,14 @@ table.data tbody tr:hover{background:var(--panel-2)}
 <script id="src-spot-gpu-prepare" src="js/spot-gpu-prepare.js"></script>
 <script id="src-spot-webgpu" src="js/spot-webgpu.js"></script>
 <script id="src-spot-webgpu-shader" src="js/spot-webgpu-shader.js"></script>
+<script id="src-shot-optics" src="js/shot-optics.js"></script>
+<script id="src-shot-scenes" src="js/shot-scenes.js"></script>
+<script id="src-shot-isp" src="js/shot-isp.js"></script>
+<script id="src-shot-webgpu-shader" src="js/shot-webgpu-shader.js"></script>
+<script id="src-shot-webgpu" src="js/shot-webgpu.js"></script>
+<script id="src-shot-cpu-worker" src="js/shot-cpu-worker.js"></script>
+<script id="src-shot-cpu" src="js/shot-cpu.js"></script>
+<script id="src-shot-ui" src="js/shot-ui.js"></script>
 <script src="js/app.js"></script>
 <script defer src="https://events.vercount.one/js"></script>
 </body></html>

@@ -3843,6 +3843,7 @@
     if (!$('aboutSheet').hidden) { e.preventDefault(); aboutOpen(false); }
     else if (!$('toolSheet').hidden) { e.preventDefault(); toolOpen(false); }
     else if (!$('cmpSheet').hidden) { e.preventDefault(); cmpOpen(false); }
+    else if ($('shotSheet') && !$('shotSheet').hidden) { e.preventDefault(); if (window.SHOT_UI && SHOT_UI.close) SHOT_UI.close(); }
   });
 
   /* ================= Spot · 虚化光斑 =================
@@ -4314,6 +4315,7 @@
     document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
     if (last) { renderLayout(); renderMTF(); renderAber(); renderRI(); renderFan(); }
     cmpRerender();
+    if (window.SHOT_UI && SHOT_UI.onThemeChange) SHOT_UI.onThemeChange();
   });
 
   /* ================= 双镜头对比（二级页） =================
@@ -5033,6 +5035,176 @@
   // 镜头还在下载（静态站）就先不算：空处方算一遍只会把排队的提示吃掉，下载完的回调自己会算
   mtfWarm();                  // MTF 的 Worker 池先备着（取源码是异步的，这一次同步的首算还在主线程；之后的重算走多线程）
   if (!lensPending) { clearTimeout(timer); compute(); }
+
+  /* ================= 实拍模拟宿主桥接（供 src/shot/shot-ui.js 调用） ================= */
+  function shotBuildCurrentRec(st) {
+    var base = (state.libId && (LENSCACHE[state.libId] || LENSDB.inline[state.libId]))
+      || (state.imp && IMPREC) || {};
+    var rec = {};
+    try { rec = JSON.parse(JSON.stringify(base)); } catch (e) { rec = Object.assign({}, base); }
+    rec.tx = st.tx;
+    rec.stop = st.stop;
+    rec.fno = st.fno;
+    rec.fov = st.fov;
+    rec.fmode = st.fmode;
+    rec.apmode = st.apmode;
+    rec.aim = !!st.aim;
+    rec.objd = isFinite(st.objd) ? st.objd : null;
+    rec.wl = state.wl.map(function (w) { return [String(w.nm), String(w.w), w.c]; });
+    rec.pri = state.pri;
+    rec.cfgs = state.cfgs ? JSON.parse(JSON.stringify(state.cfgs)) : null;
+    rec.cfgs0 = state.cfgs0 ? JSON.parse(JSON.stringify(state.cfgs0)) : null;
+    rec.T0 = state.T0 ? state.T0.slice() : null;
+    rec.zoomcam = state.zoomcam || null;
+    rec.sdDraw = state.sdDraw ? state.sdDraw.slice() : null;
+    rec.sdAp = state.sdAp ? state.sdAp.slice() : null;
+    rec.vigH = state.vigH ? state.vigH.slice() : null;
+    rec.vigAuto = state.vigAuto ? JSON.parse(JSON.stringify(state.vigAuto)) : null;
+    rec.vigCoord = state.vigCoord || null;
+    return rec;
+  }
+  function shotGetCurrentLens() {
+    var st = (cur && cur.st) || readState();
+    var sys = cur && cur.sys;
+    var opt = cur && cur.opt;
+    if (!sys || !opt) {
+      var p = OPT.parsePrescription(st.tx);
+      if (p.surfaces.length < 2) return null;
+      var stopIdx = Math.min(st.stop - 1, p.surfaces.length - 1);
+      opt = {
+        lambdas: st.wl.map(function (x) { return { nm: x.nm, w: x.w }; }), primary: st.primary, stopIdx: stopIdx,
+        apertureMode: st.apmode, fno: st.fno, epd: st.fno, rayAiming: st.aim,
+        maxFov: st.fov, defocus: st.defoc, nGrid: st.ngrid, nField: st.nfield,
+        freqs: st.freqs, nRayViz: st.nviz, nFieldViz: st.nfviz, colorBy: st.colorby, mtfMode: st.mtfmode,
+        objDist: st.objd, sdDraw: state.sdDraw ? state.sdDraw.slice() : null, sdAp: state.sdAp ? state.sdAp.slice() : null
+      };
+      sys = OPT.buildSystem(p.surfaces, opt);
+    }
+    var optCopy = Object.assign({}, opt, {
+      lambdas: opt.lambdas ? opt.lambdas.map(function (x) { return { nm: x.nm, w: x.w }; }) : [{ nm: 546.1, w: 1 }],
+      sdDraw: opt.sdDraw ? opt.sdDraw.slice() : null,
+      sdAp: opt.sdAp ? opt.sdAp.slice() : null
+    });
+    var entry = state.libId ? idxEntry(state.libId) : null;
+    var name = entry ? entry.name : (state.imp && IMPREC ? (IMPREC.name || IMPREC.title || '导入的镜头') : '自定义处方');
+    return {
+      id: state.libId || (state.imp ? '__imported__' : '__custom__'),
+      name: name,
+      brand: entry ? brandOf(entry) : '',
+      origin: (entry && entry.origin) || '',
+      entry: entry || null,
+      cfgIdx: state.cfg || 0,
+      sys: sys,
+      opt: optCopy,
+      rec: shotBuildCurrentRec(st),
+      st: st
+    };
+  }
+  function shotListCatalog() {
+    return LENSDB.index.map(function (e) {
+      return Object.assign({}, e, { brand: brandOf(e) });
+    });
+  }
+  function shotLoadLensById(id, cfgIdx) {
+    return new Promise(function (resolve, reject) {
+      getLens(id, function (err, L) {
+        if (err) { reject(err); return; }
+        var e = idxEntry(id);
+        var ci = (L.cfgs && L.cfgs.length) ? Math.min(Math.max(cfgIdx | 0, 0), L.cfgs.length - 1) : 0;
+        var P = cmpPrep(L, ci, { wl: '', freqs: [10, 30], mode: 'diff', ngrid: 16, nfield: 6, vigFile: false });
+        if (!P || !P.sys) { reject(new Error('镜头处方解析失败：' + id)); return; }
+        resolve({
+          id: id,
+          name: (e && e.name) || L.name || id,
+          brand: e ? brandOf(e) : '',
+          origin: (e && e.origin) || '',
+          entry: e || null,
+          cfgIdx: ci,
+          sys: P.sys,
+          opt: P.opt,
+          rec: L
+        });
+      });
+    });
+  }
+  function shotDrawMiniLayout(svgEl, sys, opt) {
+    var svg = typeof svgEl === 'string' ? $(svgEl) : svgEl;
+    if (!svg || !sys || !opt) return;
+    try {
+      var o2 = Object.assign({}, opt, { nRayViz: 3, nFieldViz: 3, colorBy: 'field' });
+      var L = OPT.layoutGeometry(sys, o2);
+      var fieldCols = fieldRamp(L.fields.length || 3);
+      var inkC = css('--ink'), ink3 = css('--ink-3');
+      var glass = css('--glass'), glass2 = css('--glass-2'), gstroke = css('--glass-stroke');
+      var minZ = 1e9, maxZ = -1e9, maxY = 0;
+      L.elements.forEach(function (e) {
+        e.front.concat(e.back).forEach(function (p) {
+          minZ = Math.min(minZ, p[0]); maxZ = Math.max(maxZ, p[0]); maxY = Math.max(maxY, Math.abs(p[1]));
+        });
+      });
+      L.bundles.forEach(function (b) {
+        b.rays.forEach(function (r) {
+          r.forEach(function (p) { minZ = Math.min(minZ, p[0]); maxZ = Math.max(maxZ, p[0]); maxY = Math.max(maxY, Math.abs(p[1])); });
+        });
+      });
+      if (!isFinite(minZ) || minZ > maxZ) { svg.innerHTML = ''; return; }
+      maxZ = Math.max(maxZ, sys.zImg); minZ = Math.min(minZ, L.zEnter);
+      maxY = Math.max(maxY, (sys.epd || 10) / 2, 1) * 1.16;
+      var padZ = (maxZ - minZ) * 0.05 + 1;
+      var W = maxZ - minZ + 2 * padZ, H = 2 * maxY;
+      var PX = 320, PY = 128;
+      var scale = Math.min((PX - 12) / W, (PY - 12) / H);
+      var xoff = (PX - W * scale) / 2;
+      var X = function (z) { return xoff + (z - minZ + padZ) * scale; };
+      var Y = function (y) { return PY / 2 - y * scale; };
+      var P = function (z, y) { return X(z).toFixed(2) + ' ' + Y(y).toFixed(2); };
+      var g = [];
+      g.push('<line x1="' + X(-(L.lead || 0)).toFixed(2) + '" y1="' + Y(0).toFixed(2) + '" x2="' + X(sys.zImg).toFixed(2) + '" y2="' + Y(0).toFixed(2) +
+        '" stroke="' + ink3 + '" stroke-width="0.8" stroke-dasharray="5 3" opacity=".55"/>');
+      g.push('<g stroke="' + gstroke + '" stroke-width="0.95" stroke-linejoin="round">');
+      L.elements.forEach(function (e) {
+        var d = 'M' + e.front.map(function (p) { return P(p[0], p[1]); }).join(' L') +
+          ' L' + e.back.slice().reverse().map(function (p) { return P(p[0], p[1]); }).join(' L') + ' Z';
+        g.push('<path d="' + d + '" fill="' + (e.cemented ? glass2 : glass) + '" fill-opacity=".9"/>');
+      });
+      g.push('</g>');
+      L.bundles.forEach(function (b) {
+        var c = fieldCols[b.fi] || fieldCols[fieldCols.length - 1];
+        g.push('<g fill="none" stroke="' + c + '" stroke-width="0.8" stroke-opacity=".82">');
+        b.rays.forEach(function (r) {
+          g.push('<path d="' + r.map(function (p, j) { return (j ? 'L' : 'M') + P(p[0], p[1]); }).join(' ') + '"/>');
+        });
+        g.push('</g>');
+      });
+      var si = o2.stopIdx, zs = sys.zVertex[si];
+      if (zs !== undefined) {
+        var hs = (sys.surfaces[si] && sys.surfaces[si].sd) || (L.sdStop > 0 && Math.max(L.sdStop, (L.maxR && L.maxR[si]) || 0))
+          || (L.drawSd && L.drawSd[si]) || Math.max(((L.maxR && L.maxR[si]) || 1) * 1.05, (sys.epd || 2) / 2);
+        g.push('<line x1="' + X(zs).toFixed(2) + '" y1="' + Y(hs).toFixed(2) + '" x2="' + X(zs).toFixed(2) + '" y2="' + Y(hs * 1.32 + 0.4).toFixed(2) + '" stroke="' + inkC + '" stroke-width="1.6"/>');
+        g.push('<line x1="' + X(zs).toFixed(2) + '" y1="' + Y(-hs).toFixed(2) + '" x2="' + X(zs).toFixed(2) + '" y2="' + Y(-hs * 1.32 - 0.4).toFixed(2) + '" stroke="' + inkC + '" stroke-width="1.6"/>');
+      }
+      var ih = maxY * 0.65;
+      g.push('<line x1="' + X(sys.zImg).toFixed(2) + '" y1="' + Y(ih).toFixed(2) + '" x2="' + X(sys.zImg).toFixed(2) + '" y2="' + Y(-ih).toFixed(2) + '" stroke="' + inkC + '" stroke-width="1.6"/>');
+      svg.setAttribute('viewBox', '0 0 ' + PX + ' ' + PY);
+      svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      svg.innerHTML = g.join('');
+    } catch (e) {
+      svg.innerHTML = '';
+    }
+  }
+  if ($('shotBtn')) {
+    $('shotBtn').addEventListener('click', function () {
+      if (window.SHOT_UI && SHOT_UI.open) SHOT_UI.open();
+    });
+  }
+  window.LENSBENCH_SHOT_HOST = {
+    getCurrentLens: shotGetCurrentLens,
+    listCatalog: shotListCatalog,
+    loadLensById: shotLoadLensById,
+    getOPT: function () { return OPT; },
+    getLENSIO: function () { return LENSIO; },
+    drawMiniLayout: shotDrawMiniLayout
+  };
 
   if (window.ResizeObserver) {
     var roW = 0, roT = null;
