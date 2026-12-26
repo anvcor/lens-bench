@@ -1,14 +1,36 @@
-/* Preparation caches survive runs when their Worker/backend survives.
-   Display, RGB colors, weights and ray count do not invalidate optical prep. */
-var SPOTCACHE=(function(){
- function keyJSON(value){return JSON.stringify(value,function(k,v){return typeof v==='number'&&!Number.isFinite(v)?{nonfinite:String(v)}:v})}
- function opticalKey(sys,o){return keyJSON({system:[sys.efl,sys.epd],surfaces:sys.surfaces.map(s=>[s.R,s.T,s.k,s.sd,s.matLabel,s.asph,s.aspo,s.doe,o.lambdas.map(w=>s.n(w.nm/1000))]),opt:[o.lambdas.map(w=>w.nm),o.primary,o.stopIdx,o.apertureMode,o.fno,o.epd,o.objDist,o.defocus,o.rayAiming,o.sdAp],vig:sys.vig})}
- function cache(limit){var map=new Map();return {get(k){if(!map.has(k))return;var v=map.get(k);map.delete(k);map.set(k,v);return v},set(k,v){map.delete(k);map.set(k,v);while(map.size>limit)map.delete(map.keys().next().value)},clear(){map.clear()}}}
- function clone(ctx,o){return Object.assign({},ctx,{R:o.spotRays||50000,nRays:0,depths:ctx.depths.map(row=>Object.assign({},row,{fields:row.fields.map(f=>Object.assign({},f,{grids:[]}))}))})}
- function create(opt,preparation){var depths=cache(8),tables=cache(8);return {
-  async defocusDepths(s,o,target){var key=opticalKey(s,o)+'|'+target;var hit=depths.get(key);if(hit){return Object.assign({},hit)}var v=await preparation.defocusDepths(s,o,target);depths.set(key,Object.assign({},v));return v},
-  async spotPrepare(s,o){var key=opticalKey(s,o)+'|'+keyJSON([o.spotDepths,o.spotFields,o.spotLambdas]);var hit=tables.get(key);if(hit){return clone(hit,o)}var v=opt.spotPrepare(s,o);tables.set(key,v);return clone(v,o)},
-  clear(){depths.clear();tables.clear()}
- }}
- return {create};
+/* Optical preparation is shared across CPU and GPU runs. Always return empty
+ * grids: image buffers and counters must never leak between jobs. */
+var SPOTCACHE = (function () {
+  'use strict';
+  function key(value) {
+    return JSON.stringify(value, (_, v) => typeof v === 'number' && !Number.isFinite(v) ? {number:String(v)} : v);
+  }
+  function memo(map, k, make) {
+    const result = map.has(k) ? map.get(k) : make();
+    map.delete(k);
+    map.set(k, result);
+    if (map.size > 8) map.delete(map.keys().next().value);
+    return result;
+  }
+  function create(opt) {
+    const depths = new Map(), tables = new Map();
+    // Include the actual prescription (also covers glass dispersion at the
+    // three axial-search wavelengths), not just a lens name or its EFL.
+    function prepare(sys, job) {
+      const o = job.opt;
+      const optics = key([job.tx, sys.vig, o]);
+      const dd = memo(depths, optics + '|' + job.targetUm, () => opt.defocusDepths(sys, o, job.targetUm));
+      const rows = [{D:dd.focus, role:'focus'}];
+      if (dd.back !== undefined) rows.push({D:dd.back, role:'back'});
+      rows.push({D:dd.front, role:'front'});
+      const settings = {...o, spotDepths:rows, spotFields:job.fields, spotLambdas:job.lamIdx, spotRays:job.R};
+      const base = memo(tables, optics + '|' + key([rows,job.fields,job.lamIdx]), () => opt.spotPrepare(sys, settings));
+      const ctx = {...base, R:job.R, nRays:0, depths:base.depths.map(row => ({
+        ...row, fields:row.fields.map(field => ({...field, grids:[]}))
+      }))};
+      return {dd, rows, ctx, settings};
+    }
+    return {prepare};
+  }
+  return {create};
 })();

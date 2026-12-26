@@ -3853,13 +3853,17 @@
      Worker 逐格追迹、逐格铺成辐照度图发回来，进度条按步数走，格子算完一格画一格。 */
   var SPOT = { worker: null, prep: null, meta: null, t0: 0, seq: 0, hasImg: false, busy:false, backend:null, workerGeneration:0, loading:null };
   function spotWorkerMain() {
-    var gpuPromise = null, gpuReady = false;
+    var gpuPromise = null, gpuReady = false, compiling;
+    var cache = SPOTCACHE.create(OPT);
     function gpuBackend() {
       if (!gpuPromise) {
-        gpuPromise = SPOTGPU.create(OPT).then(function (backend) {
+        var started;
+        compiling = new Promise(resolve => { started = resolve; });
+        gpuPromise = SPOTGPU.create(OPT, started).then(function (backend) {
           gpuReady = true;
           return backend;
         }).catch(function (error) {
+          started();
           gpuPromise = null; gpuReady = false;
           throw error;
         });
@@ -3920,40 +3924,70 @@
       }
       if (m.cmd !== 'run') return;
       if (!['js','gpu'].includes(m.backend)) throw new Error('未知 Spot 计算引擎');
-      var backend = OPT, engine = 'JavaScript', persistent = m.backend === 'gpu';
-      send({type:'phase',phase:persistent?(gpuReady?'复用 GPU 计算设备…':'等待 GPU 着色器编译…'):'准备光学系统…'});
-      if (persistent) { backend = await gpuBackend(); engine = 'WebGPU（单精度）'; }
-      try {
-      send({type:'phase',phase:'搜索焦前 / 焦后物距…'});
-      var p = OPT.parsePrescription(m.tx);
-      var sys = backend.buildSystem?backend.buildSystem(p.surfaces,m.opt):OPT.buildSystem(p.surfaces, m.opt);
+      var gpu = m.backend === 'gpu', engine = 'JavaScript', fallback = m.fallback || '';
+      var p = OPT.parsePrescription(m.tx), sys = OPT.buildSystem(p.surfaces, m.opt);
       if (m.vig) sys.vig = m.vig;
-      var dd = backend.defocusDepths?await backend.defocusDepths(sys,m.opt,m.targetUm):OPT.defocusDepths(sys, m.opt, m.targetUm);
-      send({type:'phase',phase:'准备瞄准表与主光线…'});
-      var depths = [{ D: dd.focus, role: 'focus' }];
-      if (dd.back !== undefined) depths.push({ D: dd.back, role: 'back' });
-      depths.push({ D: dd.front, role: 'front' });
-      var o = Object.assign({}, m.opt, { spotDepths: depths, spotFields: m.fields, spotLambdas: m.lamIdx, spotRays: m.R });
-      var ctx = backend.spotPrepare?await backend.spotPrepare(sys,o):OPT.spotPrepare(sys, o);
+      if (gpu && (sys.surfaces.some(s => s.doe || s.aspo?.length) || m.fields.some(th => Math.abs(th) >= 80))) {
+        gpu = false; fallback = '特殊面或大角度视场';
+      }
+      // Start driver compilation before the independent f64 optical preparation.
+      var ready = gpu && gpuBackend().catch(error => ({error}));
+      // Slow driver startup must not stall the whole run. Keep the compilation
+      // alive for the next click even if this run takes the f64 path.
+      var timeout, deadline;
+      if (gpu && !gpuReady) deadline = new Promise(resolve => {
+        timeout = setTimeout(() => resolve(null), 2500);
+      });
+      if (gpu && !gpuReady) {
+        send({type:'phase',phase:'初始化 WebGPU…'});
+        // Yield for requestAdapter/requestDevice. Once compilation starts,
+        // the driver can work in parallel with the synchronous f64 search.
+        await Promise.race([compiling, deadline]);
+      }
+      send({type:'phase',phase:'双精度准备物距、瞄准表与主光线…'});
+      var prepared = cache.prepare(sys, m);
+      var o = prepared.settings, ctx = prepared.ctx, dd = prepared.dd, depths = prepared.rows;
+      if (gpu && ctx.depths.some(row => row.s.zObj != null && row.s.zEP <= row.s.zObj)) {
+        gpu = false; fallback = '物面位于入瞳之后';
+      }
       var nD = depths.length, nF = m.fields.length, nL = ctx.lam.length;
-      var total = nD * nF * nL + nD * nF, step = 0;
-      send({ type: 'prep', pendingLabels:persistent,dd:dd,depths: depths.map(function(d){return {role:d.role,D:d.D};}), vigMode: ctx.vigMode, nAp: ctx.nAp, nSur: ctx.nSur,
-                         lambdas: ctx.lambdas, R: ctx.R, total: total, engine: engine });
-      if(persistent){
-        for(var di=0;di<nD;di++){
-          await backend.spotTraceRow(ctx,di);
-          backend.submitStatsRow(ctx,di);
-          for(var fi=0;fi<nF;fi++){
-            var bitmap=await backend.spotRaster(ctx,di,fi,m.px,m.colors,m.weights);
-            send({type:'panel',di:di,fi:fi,buf:bitmap,stats:null,half:null,step:++step,total:nD*nF,rays:ctx.nRays},[bitmap]);
+      var total = nD * nF * (nL + 1), step = 0;
+      function prep() {
+        send({ type: 'prep', dd: dd, depths: depths, vigMode: ctx.vigMode, nAp: ctx.nAp, nSur: ctx.nSur,
+               lambdas: ctx.lambdas, R: ctx.R, total: gpu ? nD * nF : total, engine: engine, fallback: fallback });
+      }
+      if (gpu) {
+        var backend;
+        try {
+          if (!gpuReady) send({type:'phase',phase:'等待 GPU 着色器编译…'});
+          backend = deadline ? await Promise.race([ready, deadline]) : await ready;
+          clearTimeout(timeout);
+          if (!backend) throw Error('GPU 初始化较慢，本次使用 CPU');
+          if (backend.error) throw backend.error;
+          engine = 'WebGPU · FP32 追迹 / FP64 复核';
+          prep();
+          for (var di = 0; di < nD; di++) {
+            var result = await backend.renderRow(ctx, di, m);
+            result.bitmaps.forEach(function (bitmap, fi) {
+              var st = result.stats[fi];
+              send({type:'panel', di:di, fi:fi, buf:bitmap, stats:st, half:st.half,
+                    step:++step, total:nD*nF, rays:ctx.nRays}, [bitmap]);
+            });
           }
+          send({type:'done', rays:ctx.nRays, engine:engine, refined:ctx.refined});
+          return;
+        } catch (error) {
+          if (backend && backend.dispose && error.name !== 'SpotPrecisionError') {
+            backend.dispose();
+            gpuPromise = null; gpuReady = false;
+          }
+          gpu = false;
+          fallback = error.message || String(error); ctx.nRays = 0; step = 0;
+          engine = 'JavaScript';
         }
-        for(di=0;di<nD;di++){
-          var stats=await backend.readStatsRow(ctx,di);
-          var actualD=dd[depths[di].role];depths[di].D=actualD;ctx.depths[di].D=actualD;
-          send({type:'labels',di:di,stats:stats,dd:dd,D:actualD,role:depths[di].role});
-        }
-      }else{
+      }
+      clearTimeout(timeout);
+      prep();
       // 一行（同一物距）的格子全部追完 → 统计 → 定比例尺 → 铺图。多线程时各行完成的先后不定，按行各自收尾。
       var finishRow = function (di) {
         var stats = [];
@@ -3993,12 +4027,7 @@
           finishRow(di);
         }
       }
-      }
-      send({ type: 'done', persistent:persistent,rays:ctx.nRays,engine:engine });
-      } catch (error) {
-        if (persistent) { backend.dispose(); gpuPromise = null; gpuReady = false; }
-        throw error;
-      }
+      send({ type:'done', rays:ctx.nRays, engine:engine, fallback:fallback });
     }
     self.onmessage = function (e) {
       run(e).catch(function (err) { self.postMessage({ type: 'error', message: err.message,seq:e.data.runSeq }); });
@@ -4049,8 +4078,8 @@
   var SPOTSRC = {};
   function spotSource(backend) {
     if (SPOTSRC[backend]) return SPOTSRC[backend];
-    var scripts = ['glassdb', 'optics'];
-    if (backend === 'gpu') scripts.push('spot-gpu-display','spot-display-shader','spot-cache','spot-gpu-post','spot-gpu-tasks','spot-gpu-prepare','spot-webgpu', 'spot-webgpu-shader');
+    var scripts = ['glassdb', 'optics', 'spot-cache'];
+    if (backend === 'gpu') scripts.push('spot-gpu-display','spot-display-shader','spot-gpu-post','spot-gpu-tasks','spot-webgpu', 'spot-webgpu-shader');
     SPOTSRC[backend] = Promise.all(scripts.map(srcText)).then(function (parts) {
       // 子线程只要 glassdb + optics（scripts 的头两个）
       SPOT.subSrc = parts[0] + '\n' + parts[1] + '\n(' + spotSubMain.toString() + ')();';
@@ -4116,7 +4145,11 @@
                 runSeq:run,lamIdx: lamIdx, R: R, px: px, colors: SPOT.meta.colors, weights: SPOT.meta.weights, threads: SPOT_THREADS };
     // 子线程源码在取 Worker 源码时才备好，发送时再挂上
     if(SPOT.worker){msg.subSrc=SPOT.subSrc;SPOT.worker.postMessage(msg);return;}
-    spotEnsureWorker(msg.backend).then(function (w) {
+    spotEnsureWorker(msg.backend).catch(function (error) {
+      if (run !== SPOT.seq || msg.backend !== 'gpu') throw error;
+      msg.backend = 'js'; msg.fallback = error.message;
+      return spotEnsureWorker('js');
+    }).then(function (w) {
       if (run !== SPOT.seq) return;
       msg.subSrc = SPOT.subSrc;
       w.postMessage(msg);
@@ -4151,13 +4184,13 @@
     SPOT.loading={backend:backend,promise:promise};
     return promise;
   }
-  /* 编译状态直接写在下拉项上：Windows 上第一次要等好几分钟，不写出来就像卡死了 */
+  // 仅在选择 WebGPU 时预热，加载较慢时改用 CPU 完成本次计算。
   function spotGpuStatus(s, msg) {
     var sel = $('spotBackend'), o = sel.querySelector('option[value="gpu"]');
     if (!o || o.disabled) return;
     sel.dataset.gpuStatus = s;
-    o.textContent = s === 'compiling' ? 'WebGPU（着色器编译中…）' : s === 'error' ? 'WebGPU（出错，悬停看原因）' : 'WebGPU（单精度）';
-    sel.title = s === 'error' && msg ? msg : 'GPU 单精度混合管线；数值对照可选择 JavaScript 双精度';
+    o.textContent = s === 'compiling' ? 'WebGPU（着色器编译中…）' : s === 'error' ? 'WebGPU（出错，悬停看原因）' : 'WebGPU（混合精度）';
+    sel.title = s === 'error' && msg ? msg : 'GPU FP32 追迹；CPU FP64 搜索物距、抽检和统计复核。逐条双精度请选择 JavaScript。';
   }
   function spotWarmup() {
     if ($('spotBackend').value !== 'gpu' || SPOT.busy) return;
@@ -4170,9 +4203,6 @@
       spotGpuStatus('error', error.message);
     });
   }
-  /* 不在页面加载时预热：Windows 的 D3D 后端编译这套着色器要几分钟（Intel 核显实测 2～5 min，
-     其中 aimOpticalUniformQueue 一条管线就 75 s，而且每次打开页面都要重来），等于让每个访客的后台
-     白烧几分钟 CPU。所以默认用 JavaScript，选了 WebGPU 才开始编译；浏览器没有 WebGPU 时这一项直接禁用。 */
   (function () {
     var sel = $('spotBackend'), o = sel.querySelector('option[value="gpu"]');
     sel.querySelector('option[value="js"]').textContent = 'JavaScript（双精度 · ' + (SPOT_THREADS > 1 ? SPOT_THREADS + ' 线程' : '单线程') + '）';
@@ -4192,20 +4222,8 @@
     if(m.seq!==undefined && m.seq!==SPOT.seq){if(m.buf&&typeof m.buf.close==='function')m.buf.close();return;}
     if(m.type==='phase'){$('spotBadge').textContent=m.phase;$('spotProgTxt').textContent=m.phase;return;}
     if (m.type === 'error') { $('spotBadge').textContent = '计算出错：' + m.message; spotStop(true); return; }
-    if (m.type === 'prep') { SPOT.prep = m; spotBuildGrid(); spotProgress(0, m.total, 0); $('spotBadge').textContent = '追迹中…'; return; }
+    if (m.type === 'prep') { SPOT.prep = m; SPOT.hasImg = false; spotBuildGrid(); spotProgress(0, m.total, 0); $('spotBadge').textContent = '追迹中…'; return; }
     if (m.type === 'progress') { spotProgress(m.step, m.total, m.rays); return; }
-    if(m.type==='labels'){
-      if(!SPOT.prep||!SPOT.prep.depths[m.di])return;
-      SPOT.prep.dd=m.dd;SPOT.prep.depths[m.di].D=m.D;
-      var rowLabel=$('spotGrid').querySelectorAll('.spotlbl')[m.di];var um=m.dd[m.role+'Um'];
-      rowLabel.innerHTML='<b>'+spotRoleName(m.role)+'</b><i>'+(Number.isFinite(m.D)?Math.round(m.D).toLocaleString('en-US')+' mm':'∞')+'</i><span>轴上 '+Math.round(um||0)+' µm</span>';
-      spotUpdateReachLegend(m.dd);
-      m.stats.forEach(function(st,fi){
-        var cv=$('spotC'+m.di+'_'+fi);
-        if(cv)spotPaintLabels(cv,st,st.half,fi/(SPOT.meta.fields.length-1));
-      });
-      return;
-    }
     if (m.type === 'panel') {
       var nF = SPOT.meta.fields.length;
       spotPanel($('spotC' + m.di + '_' + m.fi), m.buf, m.stats, m.half, m.fi / (nF - 1));
@@ -4215,13 +4233,15 @@
     }
     if (m.type === 'done') {
       var dt = (performance.now() - SPOT.t0) / 1000;
-      $('spotBadge').textContent = m.engine + ' · ' + m.rays.toLocaleString('en-US') + ' 条 · ' + dt.toFixed(1) + ' s' + (SPOT.stale ? ' · 已过期 · 镜头参数已改' : '');
-      if(m.persistent || SPOT.backend==='gpu'){SPOT.busy=false;$('spotBtn').disabled=false;$('spotStop').disabled=true;$('spotProg').hidden=true;}else spotStop(true);
+      if (m.engine.startsWith('WebGPU')) spotGpuStatus('ready');
+      $('spotBadge').textContent = (m.fallback ? '已回退 CPU · ' : '') + m.engine + ' · ' + m.rays.toLocaleString('en-US') + ' 条 · ' + dt.toFixed(1) + ' s' + (SPOT.stale ? ' · 已过期 · 镜头参数已改' : '');
+      if (m.refined) $('spotLegend').append(' · 双精度复算临界光线 ' + m.refined.toLocaleString('en-US') + ' 条');
+      if (m.fallback) $('spotLegend').append(' · GPU 回退原因：' + m.fallback);
+      if(SPOT.backend==='gpu'){SPOT.busy=false;$('spotBtn').disabled=false;$('spotStop').disabled=true;$('spotProg').hidden=true;}else spotStop(true);
     }
   }
   function spotRoleName(r) { return r === 'focus' ? '对焦' : r === 'back' ? '焦后' : '焦前'; }
   function spotReachWarnings(dd){var reach=[];if(dd.backReached===false)reach.push('焦后到无限远也只有 '+Math.round(dd.backUm)+' µm');if(dd.frontReached===false)reach.push('焦前到最近可算物距也只有 '+Math.round(dd.frontUm)+' µm');return reach;}
-  function spotUpdateReachLegend(dd){var el=$('spotReachLegend');if(!el)return;var reach=spotReachWarnings(dd);el.textContent=reach.join('；');el.hidden=!reach.length;}
   function spotBuildGrid() {
     var P = SPOT.prep, M = SPOT.meta, g = $('spotGrid'), nF = M.fields.length;
     $('spotEmpty').hidden = true;
@@ -4233,7 +4253,7 @@
     var html = '';
     P.depths.forEach(function (d, di) {
       var um = d.role === 'focus' ? P.dd.focusUm : d.role === 'back' ? P.dd.backUm : P.dd.frontUm;
-      html += '<div class="spotlbl"><b>' + spotRoleName(d.role) + '</b><i>' + (P.pendingLabels&&d.D===null?'计算中…':isFinite(d.D) ? Math.round(d.D).toLocaleString('en-US') + ' mm' : '∞') + '</i><span>轴上 ' + (P.pendingLabels?'计算中…':Math.round(um)+' µm') + '</span></div>';
+      html += '<div class="spotlbl"><b>' + spotRoleName(d.role) + '</b><i>' + (isFinite(d.D) ? Math.round(d.D).toLocaleString('en-US') + ' mm' : '∞') + '</i><span>轴上 ' + (Math.round(um)+' µm') + '</span></div>';
       for (var fi = 0; fi < nF; fi++)
         html += '<div class="spotcell"><canvas id="spotC' + di + '_' + fi + '" width="' + M.px + '" height="' + M.px + '"></canvas></div>';
     });

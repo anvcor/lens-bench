@@ -2,18 +2,19 @@
 var SPOTPOST = (function () {
   'use strict';
 
-  async function create(device, shader) {
+  async function create(device, shader, check) {
     var display, pipes = {};
-    try {
-      display = await SPOTDISPLAY.create(device);
-      await Promise.all(['reduceSpot', 'finishSpotStats', 'rasterSpot', 'colorizeSpot'].map(async function (name) {
+    const ready = await Promise.allSettled([SPOTDISPLAY.create(device),
+      ...['reduceSpot', 'finishSpotStats', 'rasterSpot', 'colorizeSpot'].map(async function (name) {
         pipes[name] = await device.createComputePipelineAsync({
           label: 'Spot ' + name, layout: 'auto', compute: { module: shader, entryPoint: name }
         });
-      }));
-    } catch (error) {
+      })]);
+    display = ready[0].value;
+    const failure = ready.find(r => r.status === 'rejected');
+    if (failure) {
       if (display) await display.dispose();
-      throw error;
+      throw failure.reason;
     }
 
     var U = GPUBufferUsage;
@@ -50,6 +51,7 @@ var SPOTPOST = (function () {
       var cx = Math.fround(x), cy = Math.fround(y);
       floats.set([cx, cy, x - cx, y - cy], 4);
       floats[9] = row.width || 256;
+      floats[11] = Math.sqrt(row.count);
       floats[10] = row.points[fi][li]?.offset || 0;
       ints.set([fi, ctx.depths[di].fields.length, li, ctx.depths[di].role === 'focus' ? 1 : 0], 12);
       return data;
@@ -64,7 +66,7 @@ var SPOTPOST = (function () {
     // The worker uses contexts sequentially. Point and trace configuration
     // buffers belong to the task producer; postprocessing owns only its inputs.
     function retireRow(row) {
-      drop(row.partial, row.stats, row.pendingStats && row.pendingStats.params, ...row.reduceParams);
+      drop(row.review, row.probes, row.partial, row.stats, row.pendingStats && row.pendingStats.params, ...row.reduceParams);
       row.reduceParams = [];
       row.partial = null;
       row.stats = null;
@@ -100,29 +102,51 @@ var SPOTPOST = (function () {
       row = {
         groups, count, nF, nL,
         reduceParams: [], points: Array.from({ length: nF }, () => []),
+        review: make(nF * 1025 * 4, U.STORAGE | U.COPY_SRC, 'Spot intersection checks'),
+        probes: make(nF * (nL + 2) * 64 * 16, U.STORAGE | U.COPY_SRC, 'Spot f64 check samples'),
         partial: make(groups * nF * nL * 32, U.STORAGE | U.COPY_DST, 'Spot row partials'),
-        stats: make(nF * 32, U.STORAGE | U.COPY_SRC, 'Spot row stats')
+        stats: make(nF * 16, U.STORAGE | U.COPY_SRC, 'Spot row stats')
       };
       rows.set(di, row);
       return row;
     }
 
-    function reduce(ctx, di, fi, li, encoder, results, cfgBuffer, base) {
-      var row = getRow(ctx, di);
-      if (activeReads || row.pendingStats) throw Error('Spot reduction requires completed statistics and raster reads');
-      row.summary = null;
-      row.statsSubmitted = false;
-      if (!row.partial) row.partial = make(row.groups * row.nF * row.nL * 32, U.STORAGE | U.COPY_DST, 'Spot row partials');
-      if (!row.stats) row.stats = make(row.nF * 32, U.STORAGE | U.COPY_SRC, 'Spot row stats');
-      var descriptor = results.buffer ? results : { buffer: results, offset: 0 };
-      row.points[fi][li] = descriptor;
-      var params = postParams(ctx, di, fi, li, 'Spot reduction parameters');
-      row.reduceParams.push(params);
-      var pass = encoder.beginComputePass({ label: 'Spot reduce' });
-      pass.setPipeline(pipes.reduceSpot);
-      pass.setBindGroup(0, bind(pipes.reduceSpot, [[3, descriptor.buffer], [4, cfgBuffer], [10, params], [11, row.partial]]));
-      pass.dispatchWorkgroups(Math.ceil((base.count - base.first) / 256));
-      pass.end();
+    async function refineAndReduce(ctx, di, opt, cfgBuffer) {
+      var row = getRow(ctx, di), read = make(row.review.size, U.MAP_READ | U.COPY_DST, 'Spot boundary indices');
+      try {
+        var encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(row.review, 0, read, 0, row.review.size);
+        device.queue.submit([encoder.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        var indices = new Uint32Array(read.getMappedRange()), stride = indices.length / row.nF;
+        for (var fi = 0; fi < row.nF; fi++) {
+          var start = fi * stride, n = indices[start];
+          if (n >= stride) throw Error('需要双精度复算的光线过多');
+          for (var j = 1; j <= n; j++) {
+            var index = indices[start + j], li = Math.floor(index / row.count), cell = index % row.count;
+            if (li >= row.nL) throw Error('待复算光线索引异常');
+            var ray = opt.spotSample(ctx, di, fi, li, cell), point = row.points[fi][li];
+            var xy = ray.hit || [0, 0], value = new Float32Array([xy[0], xy[1], ray.status, 0]);
+            if (!value.every(Number.isFinite)) throw Error('双精度复算落点异常');
+            device.queue.writeBuffer(point.buffer, (point.offset + cell) * 16, value);
+          }
+          ctx.refined = (ctx.refined || 0) + n;
+        }
+        read.unmap();
+      } finally { drop(read); }
+      row.config = cfgBuffer;
+      // Queue ordering makes the replacements visible to both reduction and rasterization.
+      encoder = device.createCommandEncoder();
+      for (fi = 0; fi < row.nF; fi++) for (li = 0; li < row.nL; li++) {
+        var params = postParams(ctx, di, fi, li, 'Spot reduction parameters');
+        row.reduceParams.push(params);
+        var pass = encoder.beginComputePass({ label: 'Spot reduce' });
+        pass.setPipeline(pipes.reduceSpot);
+        pass.setBindGroup(0, bind(pipes.reduceSpot, [[3, row.points[fi][li].buffer], [4, cfgBuffer], [10, params], [11, row.partial], [16, row.probes]]));
+        pass.dispatchWorkgroups(row.groups);
+        pass.end();
+      }
+      device.queue.submit([encoder.finish()]);
     }
 
     // Finalization performs no map. GPU raster/display can follow immediately;
@@ -132,12 +156,12 @@ var SPOTPOST = (function () {
       if (activeReads) throw Error('Spot statistics submission requires completed statistics and raster reads');
       if (row.pendingStats) return row.stats;
       if (!row.partial) throw Error('Spot statistics require a fresh reduction');
-      if (!row.stats) row.stats = make(row.nF * 32, U.STORAGE | U.COPY_SRC, 'Spot row stats');
+      if (!row.stats) row.stats = make(row.nF * 16, U.STORAGE | U.COPY_SRC, 'Spot row stats');
       var params = postParams(ctx, di, 0, 0, 'Spot stats parameters');
       try {
         var encoder = device.createCommandEncoder(), pass = encoder.beginComputePass({ label: 'Spot finish stats' });
         pass.setPipeline(pipes.finishSpotStats);
-        pass.setBindGroup(0, bind(pipes.finishSpotStats, [[10, params], [11, row.partial], [12, row.stats]]));
+        pass.setBindGroup(0, bind(pipes.finishSpotStats, [[10, params], [11, row.partial], [12, row.stats], [16, row.probes]]));
         pass.dispatchWorkgroups(row.nF);
         pass.end();
         device.queue.submit([encoder.finish()]);
@@ -162,21 +186,23 @@ var SPOTPOST = (function () {
         if (row.summary) return row.summary;
         throw Error('Spot label statistics require submitted finalization');
       }
-      var size = row.nF * 32, read = make(size, U.MAP_READ | U.COPY_DST, 'Spot stats read');
+      var size = row.nF * 16, read = make(size + row.probes.size, U.MAP_READ | U.COPY_DST, 'Spot stats read');
       try {
         var encoder = device.createCommandEncoder();
         encoder.copyBufferToBuffer(row.stats, 0, read, 0, size);
+        encoder.copyBufferToBuffer(row.probes, 0, read, size, row.probes.size);
         device.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
-        var values = new Float32Array(read.getMappedRange(), 0, row.nF * 8), stats = [];
+        var values = new Float32Array(read.getMappedRange()), stats = [];
         for (var fi = 0; fi < row.nF; fi++) {
-          var j = fi * 8, field = ctx.depths[di].fields[fi];
-          stats.push({ th: field.th, cx: field.cx, cy: field.cy, diam: values[j], rms: values[j + 1], T: values[j + 2], valid: values[j + 3], nIn: values[j + 4], rays: values[j + 5] });
-          ctx.nRays += values[j + 5];
+          var j = fi * 4, field = ctx.depths[di].fields[fi];
+          stats.push({ th: field.th, cx: field.cx, cy: field.cy, diam: values[j], nIn: values[j + 1], rays: values[j + 2], winner: values[j + 3] });
+          ctx.nRays += values[j + 2];
         }
         var rowDiameter = 0;
         for (var stat of stats) rowDiameter = Math.max(rowDiameter, stat.diam);
         for (var stat of stats) stat.half = Math.max((ctx.depths[di].role === 'focus' ? stat.diam : rowDiameter) * (1.12 / 2000), 0.004);
+        check(ctx, di, stats, values.subarray(row.nF * 4));
         read.unmap();
         row.summary = stats;
         return stats;
@@ -207,14 +233,9 @@ var SPOTPOST = (function () {
           var params = postParams(ctx, di, fi, li, 'Spot raster parameters');
           if (!firstParams) firstParams = params;
           temporary.push(params);
-          var cfg = make(32, U.UNIFORM | U.COPY_DST, 'Spot raster count');
-          temporary.push(cfg);
-          var counts = new Uint32Array(8);
-          counts[0] = row.count;
-          device.queue.writeBuffer(cfg, 0, counts);
           var pass = encoder.beginComputePass({ label: 'Spot raster' });
           pass.setPipeline(pipes.rasterSpot);
-          pass.setBindGroup(0, bind(pipes.rasterSpot, [[3, row.points[fi][li].buffer], [4, cfg], [10, params], [12, row.stats], [13, pixels]]));
+          pass.setBindGroup(0, bind(pipes.rasterSpot, [[3, row.points[fi][li].buffer], [4, row.config], [10, params], [12, row.stats], [13, pixels]]));
           pass.dispatchWorkgroups(row.groups);
           pass.end();
         }
@@ -248,7 +269,7 @@ var SPOTPOST = (function () {
 
     var readLabels = sequentialRead(readStats);
     return {
-      reduce, submitStats, readStats: readLabels,
+      getRow, refineAndReduce, submitStats, readStats: readLabels,
       raster: sequentialRead(raster),
       dispose
     };
