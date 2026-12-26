@@ -944,7 +944,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
         <label class="fld sp-um"><span>目标光斑 <i>µm</i></span><input id="spotUm" type="number" step="50" min="20" value="600"></label>
         <label class="fld sp-nf"><span>视场点数</span><select id="spotNF"><option value="4">4</option><option value="6" selected>6</option><option value="8">8</option></select></label>
         <label class="fld sp-n"><span>每格每波长光线</span><select id="spotN"><option value="20000">2 万</option><option value="50000" selected>5 万</option><option value="100000">10 万</option><option value="300000">30 万</option></select></label>
-        <label class="fld sp-eng"><span>计算引擎</span><select id="spotBackend" title="GPU 单精度混合管线；数值对照可选择 JavaScript 双精度"><option value="js" selected>JavaScript（双精度 · 多线程）</option><option value="gpu">WebGPU（单精度）</option></select></label>
+        <label class="fld sp-eng"><span>计算引擎</span><select id="spotBackend" title="GPU FP32 追迹；CPU FP64 搜索物距、抽检和统计复核。逐条双精度请选择 JavaScript。"><option value="js" selected>JavaScript（双精度 · 多线程）</option><option value="gpu">WebGPU（混合精度）</option></select></label>
         <label class="fld sp-wl"><span>波长</span><select id="spotWl"><option value="all" selected>全部</option><option value="pri">只主波长</option></select></label>
         <label class="fld sp-px"><span>每格渲染像素</span><select id="spotPx"><option value="320">320</option><option value="400" selected>400</option><option value="500">500</option></select></label>
         <span class="grow"></span>
@@ -960,7 +960,7 @@ table.data tbody tr:hover{background:var(--panel-2)}
       <p class="note"><b>光斑形状从哪来</b>：瞳面在光阑上分层随机采样，每条光线瞄准光阑；谁把光线挡掉决定了形状。镜头有足够多写死的真实通光（CIR / 固定 DIAM / FLAP，门槛和「一键渐晕」一样：≥4 个面且 ≥20%）就<b>逐面裁剪，猫眼是真的</b>；不够就退回渐晕系数给的等效椭圆瞳，光斑只能是椭圆——用的是哪种写在图下面。400 µm 量级的离焦盘上衍射没有意义，不算。</p>
       <p class="note"><b>读数</b>：D = 全部波长落点离主光线的最大距离 ×2；rms = 主波长落点对自身质心的 RMS；T = 主波长通过率（瞳面均匀采样里通过的比例）。每一行按该行最大光斑取同一比例尺，所以同一行里格子之间的大小可以直接比。亮度映射：能量占 90% 的阈值映到中灰，再往上柔和压到白，离焦盘的亮环和对焦光斑的核心都看得见。</p>
       <p class="note"><b>怎么画的</b>：普通点列图。瞳面分层随机取点，每条光线追到像面点亮一个像素，各波长按颜色叠加，密处到白。颜色按「无渐晕的均匀盘应当是白的」做了白平衡，色边才是真的色差而不是权重偏色。不做衍射。</p>
-      <p class="note"><b>性能</b>：计算在后台 Worker 中进行，逐格出图。「计算引擎」有两个：<b>JavaScript（双精度）</b>是默认，<b>多线程</b>：按 CPU 逻辑线程数开后台线程（留一个给页面，最多 15 个），每格（物距 × 视场 × 波长）的随机瞳点只跟格子编号有关，所以分给哪个线程都一样，结果和单线程逐位相同。8 核 16 线程的笔记本上，5 万条 × 5 波长 × 6 视场 × 2 行（约 300 万条）从单线程 15.5 s 降到 2.7 s，「30 万」档约 12 s；<b>WebGPU（单精度）</b>同样的设置约 1.5 s，GPU 搜索物距、生成光线、重瞄准、追迹、统计和成图，主光线与瞄准表仍由 CPU 双精度建立，图像先返回、统计标签随后显示。两者读数逐格对过（FE 12-24 GM，12 格的 D / rms / T 全部一致）。<b>选了 WebGPU 才开始编译着色器</b>，下拉项上会显示「编译中」：Windows 的 Intel 核显上约 6 秒，编译期间点「生成」会等它。编译好的 GPU 设备、着色器和光学准备数据在本页内复用，中途切到 JavaScript 算也不会丢；按「停止」后要重新编译。浏览器不支持 WebGPU 时这一项是灰的。格子的显示宽度随卡片调整，「每格渲染像素」决定画布分辨率。修改镜头参数不会自动重算点列图，右上角会标「已过期」。WebGPU 后端由 <a href="https://github.com/simon300000" target="_blank" rel="noopener">simon300000</a> 贡献（PR #4、#5、#6）。</p>
+      <p class="note"><b>性能</b>：计算在后台 Worker 中进行，按行出图。CPU 追迹用双精度，成图落点仍按原版存为单精度。「计算引擎」有两个：<b>JavaScript（双精度）</b>是默认，<b>多线程</b>：按 CPU 逻辑线程数开后台线程（留一个给页面，最多 15 个），每格（物距 × 视场 × 波长）的随机瞳点只跟格子编号有关，所以分给哪个线程都一样，结果和单线程逐位相同。8 核 16 线程的笔记本上，5 万条 × 5 波长 × 6 视场 × 2 行（约 300 万条）从单线程 15.5 s 降到 2.7 s，「30 万」档约 12 s；<b>WebGPU（混合精度）</b>用 CPU 双精度搜索物距、准备主光线和瞄准表，用 GPU 单精度追迹和成图。CPU 按行抽检落点、复核外径候选并合并统计；抽检不是逐条验证，读数和像素可能不同。复核失败、设备出错或初始化等待超过 2.5 秒时，本次由 CPU 整张重算。选择 WebGPU 才预热，停止后需重新编译。浏览器不支持 WebGPU 时这一项是灰的。格子的显示宽度随卡片调整，「每格渲染像素」决定画布分辨率。修改镜头参数不会自动重算点列图，右上角会标「已过期」。WebGPU 后端由 <a href="https://github.com/simon300000" target="_blank" rel="noopener">simon300000</a> 贡献（PR #4、#5、#6）。</p>
     </div>
   </section>
 
@@ -1546,7 +1546,6 @@ table.data tbody tr:hover{background:var(--panel-2)}
 <script id="src-spot-cache" src="js/spot-cache.js"></script>
 <script id="src-spot-gpu-tasks" src="js/spot-gpu-tasks.js"></script>
 <script id="src-spot-gpu-post" src="js/spot-gpu-post.js"></script>
-<script id="src-spot-gpu-prepare" src="js/spot-gpu-prepare.js"></script>
 <script id="src-spot-webgpu" src="js/spot-webgpu.js"></script>
 <script id="src-spot-webgpu-shader" src="js/spot-webgpu-shader.js"></script>
 <script id="src-shot-optics" src="js/shot-optics.js"></script>

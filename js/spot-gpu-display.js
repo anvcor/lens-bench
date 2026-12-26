@@ -101,7 +101,8 @@ var SPOTDISPLAY = (function () {
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
-      await device.queue.onSubmittedWorkDone();
+      // transferToImageBitmap snapshots the submitted texture. The row's
+      // mapAsync is our completion fence; never drain the queue per panel.
       if (lost) throw Error('GPU display device lost: ' + lost);
       var bitmap = canvas.transferToImageBitmap();
       return bitmap;
